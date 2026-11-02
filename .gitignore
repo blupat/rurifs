@@ -1,0 +1,47 @@
+# Temporary files
+tmp/
+
+# C++ build artifacts
+build/
+build-*/
+compile_commands.json
+*.o
+*.a
+*.so
+*.dylib
+*.out
+
+# MC/DC coverage measurement artifacts
+*.profraw
+*.profdata
+coverage_html/
+
+# Logs
+logs/
+*.log
+
+# Python bytecode cache
+__pycache__/
+*.pyc
+
+# clang-tidy / clangd cache
+.cache/
+
+# Claude Code local state
+.claude/scheduled_tasks.lock
+
+# Claude Code worktrees
+.claude/worktrees/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# User-specific settings
+.claude/settings.local.json
+
+# Unversioned files
+unversioned/
+
+# Steering files
+.steering/**/start_time.txt

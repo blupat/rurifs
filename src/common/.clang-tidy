@@ -1,0 +1,10 @@
+# src/common/ だけに効く追加設定。親 (.clang-tidy) の設定を引き継ぐ。
+#
+# cppcoreguidelines-pro-type-vararg を外す理由:
+#   syslog(3) は可変長引数として宣言されており (`void syslog(int, const char*, ...)`)、
+#   可変長引数を使わずに syslog へ書く API は無い。ADR A-9 により `// NOLINT` は
+#   書けないため、設定で外すほかない。
+#   この層で可変長引数の関数を呼んでよいのは SyslogSink の書き手に限る。
+InheritParentConfig: true
+Checks: >
+  -cppcoreguidelines-pro-type-vararg

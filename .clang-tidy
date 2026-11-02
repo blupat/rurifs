@@ -1,0 +1,59 @@
+---
+# 外しているチェックとその理由:
+#   modernize-use-trailing-return-type
+#     戻り値型は前置で統一する。後置と混在させない。
+#   cppcoreguidelines-avoid-magic-numbers / readability-magic-numbers
+#     外部仕様が定めるオフセット・タグ番号を定数名で包み直しても読みやすくならない。
+#     値の意味は、その場のコメントで仕様の該当箇所を示す。
+#   bugprone-easily-swappable-parameters
+#     同じ型の引数が並ぶ関数は、引数の順序を外部仕様の側が決めているときに避けられない。
+#   performance-enum-size
+#     外部フォーマット上の幅に合わせて基底型を明示した列挙は、縮める余地がない。
+#   cppcoreguidelines-special-member-functions
+#     デストラクタだけを宣言する多相基底では、5 個そろえる意味がない。
+#   cppcoreguidelines-avoid-const-or-ref-data-members
+#     所有しない依存はコンストラクタで `T&` を受け、参照メンバとして持つ。
+#     生ポインタは null を取りうる場合に限る。この方針の下では、
+#     このチェックに従うと設計と実装が食い違う。
+Checks: >
+  clang-analyzer-*,
+  bugprone-*,
+  cppcoreguidelines-*,
+  modernize-*,
+  readability-*,
+  performance-*,
+  -modernize-use-trailing-return-type,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -readability-magic-numbers,
+  -bugprone-easily-swappable-parameters,
+  -performance-enum-size,
+  -cppcoreguidelines-special-member-functions,
+  -cppcoreguidelines-avoid-const-or-ref-data-members
+WarningsAsErrors: '*'
+HeaderFilterRegex: ".*/(src|include|tests)/.*"
+CheckOptions:
+  readability-identifier-length.IgnoredVariableNames: '^(id|ok|db|ui|os|is|fd|ip|x|y|z|i|j|k)$'
+  readability-identifier-length.IgnoredParameterNames: '^(id|ok|db|ui|os|is|fd|ip|x|y|z)$'
+  readability-identifier-naming.NamespaceCase: lower_case
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.StructCase: CamelCase
+  readability-identifier-naming.EnumCase: CamelCase
+  readability-identifier-naming.EnumConstantCase: CamelCase
+  readability-identifier-naming.EnumConstantPrefix: k
+  readability-identifier-naming.FunctionCase: lower_case
+  readability-identifier-naming.VariableCase: lower_case
+  readability-identifier-naming.ParameterCase: lower_case
+  readability-identifier-naming.PublicMemberCase: lower_case
+  readability-identifier-naming.PrivateMemberCase: lower_case
+  readability-identifier-naming.PrivateMemberSuffix: _
+  readability-identifier-naming.ProtectedMemberCase: lower_case
+  readability-identifier-naming.ProtectedMemberSuffix: _
+  readability-identifier-naming.ConstexprVariableCase: CamelCase
+  readability-identifier-naming.ConstexprVariablePrefix: k
+  readability-identifier-naming.GlobalConstantCase: CamelCase
+  readability-identifier-naming.GlobalConstantPrefix: k
+  readability-identifier-naming.ClassConstantCase: CamelCase
+  readability-identifier-naming.ClassConstantPrefix: k
+  readability-identifier-naming.TypeTemplateParameterCase: CamelCase
+  readability-function-cognitive-complexity.Threshold: '15'
+  readability-function-cognitive-complexity.DescribeBasicIncrements: 'true'

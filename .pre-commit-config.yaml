@@ -1,0 +1,27 @@
+default_install_hook_types: [pre-commit, pre-push]
+
+repos:
+  - repo: local
+    hooks:
+      - id: clang-format
+        name: clang-format
+        language: system
+        entry: clang-format
+        args: [--dry-run, --Werror]
+        types: [c++]
+        files: \.(cpp|hpp|h|cc|cxx)$
+        # push 前にも実行する。commit を --no-verify で通した変更が
+        # 整形されないまま push されることを防ぐ。所要時間は 1 秒未満。
+        stages: [pre-commit, pre-push]
+
+      # clang-tidy はビルドに統合して実行するため、対象は CMake の
+      # ビルドグラフが決める。pre-commit が集めたファイル名は使わない
+      # (pass_filenames: false)。ヘッダだけを変更した push でも実行する
+      # 必要があるため always_run: true を指定する。
+      - id: clang-tidy
+        name: clang-tidy (build-integrated)
+        language: system
+        entry: .claude/skills/static-analysis/scripts/run_clang_tidy.sh
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

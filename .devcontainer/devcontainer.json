@@ -1,0 +1,37 @@
+{
+  "name": "blurayfs",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "workspaceFolder": "/workspaces/blurayfs",
+  "features": {
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}
+  },
+  "postCreateCommand": "bash .devcontainer/setup.sh",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-vscode.cpptools-extension-pack",
+        "shd101wyy.markdown-preview-enhanced"
+      ],
+      "settings": {
+        "markdown-preview-enhanced.chromePath": "/usr/bin/google-chrome-stable",
+        "markdown-preview-enhanced.puppeteerArgs": [
+          "--no-sandbox",
+          "--disable-setuid-sandbox",
+          "--disable-dev-shm-usage",
+          "--disable-gpu",
+          "--single-process"
+        ]
+      }
+    }
+  },
+  "mounts": [
+    "source=/etc/localtime,target=/etc/localtime,type=bind,readonly"
+  ],
+  "runArgs": [
+    "--cap-add=SYS_ADMIN",
+    "--device=/dev/fuse",
+    "--device=/dev/sr0",
+    "--security-opt", "apparmor:unconfined",
+    "--security-opt", "seccomp=${localWorkspaceFolder}/.devcontainer/seccomp-tsan.json"
+  ]
+}
