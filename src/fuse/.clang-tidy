@@ -1,0 +1,10 @@
+# ルートの設定を打ち消さず、ここで外すものだけを足す。
+InheritParentConfig: true
+
+# cppcoreguidelines-macro-usage:
+#   `FUSE_USE_VERSION` は libfuse の API バージョンを選ぶマクロであり、
+#   `<fuse_lowlevel.h>` を include する前に定義しなければならない
+#   （libfuse 自身の規約。`fuse_common.h` が `#if FUSE_USE_VERSION < ...` で
+#   参照する）。`constexpr` 定数では置き換えられない。
+Checks: >
+  -cppcoreguidelines-macro-usage

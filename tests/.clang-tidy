@@ -1,0 +1,84 @@
+# tests/ 配下だけに効く追加設定。親 (.clang-tidy) の設定を引き継ぐ。
+#
+# 製品コード (src/ と include/) は親の設定をそのまま満たす。ここで外すのは
+# 「テストコードであることが理由で満たせない」ものだけに限る。
+# static-analysis スキルが `// NOLINT` を禁じているため、設定で外すほかない。
+#
+# 外す理由:
+#
+#   readability-function-cognitive-complexity
+#     表駆動のテストは分岐ではなくデータの列挙であり、複雑度の指標が意味を持たない。
+#
+#   readability-identifier-naming / readability-identifier-length
+#     Google Test のマクロが生成する識別子を誤検出する。
+#
+#   cppcoreguidelines-avoid-non-const-global-variables
+#     TEST マクロが静的な登録オブジェクトを定義する。
+#
+#   cppcoreguidelines-owning-memory / cppcoreguidelines-avoid-goto
+#     Google Test の内部マクロ展開に対する誤検出。
+#
+#   bugprone-unchecked-optional-access
+#     `ASSERT_TRUE(x.has_value())` で確かめた直後の `*x` を検査済みと解釈できない。
+#     マクロが検査と参照の間に switch を挟むため、解析器が経路を追えなくなる。
+#     テストでは「値があること」を確かめてから中身を見るのが正しい書き方であり、
+#     この誤検出を理由に書き方を変えない。
+#
+#   clang-analyzer-optin.core.EnumCastOutOfRange
+#     `to_string()` の既定分岐は、列挙の範囲外の値を渡さなければ到達できない。
+#     structural-coverage スキルが求める構造カバレッジ 100% を満たすには
+#     この cast が要る。禁じると到達不能な分岐が残る。
+#
+#   modernize-use-designated-initializers
+#     表駆動テストの入力を `{EIO, ErrorCode::kDeviceIo}` のように並べたとき、
+#     位置指定の方が表として読める。製品コードでは指定初期化子を使う。
+#
+#   readability-use-anyofallof
+#     std::ranges::all_of へ畳むと、失敗した要素を名指しできなくなる。
+#     テストは失敗時にどの観点が壊れたか一意に分かることを優先する。
+#
+#   cppcoreguidelines-pro-bounds-pointer-arithmetic
+#   cppcoreguidelines-pro-bounds-constant-array-index
+#     C の構造体を受け渡す OS の API をフェイクで模す以上、生ポインタと添字を
+#     避けられない。境界は模す対象の API が決めている。
+#
+#   readability-redundant-member-init
+#     イメージ生成器のパラメータ構造体は、既定値の要らない欄にも `{}` を書く。
+#     省くと既定メンバ初期化子を持たない欄になり、その欄より後ろを指定初期化子で
+#     書くすべての呼び出し元が `-Wmissing-designated-field-initializers` を受ける。
+#     `{}` は冗長ではなく、警告を出さずに欄を足せるようにするためにある。
+#
+#   cppcoreguidelines-non-private-member-variables-in-classes
+#     Google Test のフィクスチャは protected メンバでテスト本体へ値を渡す。
+#     これは枠組みが定める作法である。
+#
+#   performance-unnecessary-copy-initialization
+#     コピーそのものを検証対象にするテストがある（`Snapshot` のコピーが同じ版を
+#     指すこと。TU-44-05）。このチェックは「変更しないローカルへのコピー」を参照へ
+#     置き換えるよう求めるが、置き換えるとコピーが起きなくなり、テストが検証対象を
+#     失う。
+#
+#   cppcoreguidelines-macro-usage
+#     `fuse_adapter_test.cpp` が `fuse_adapter.hpp` を include する。同ヘッダは
+#     `FUSE_USE_VERSION` を `<fuse_lowlevel.h>` の include 前に定義する必要が
+#     あり（libfuse 自身の規約）、`constexpr` 定数では置き換えられない
+#     （`src/fuse/.clang-tidy` と同じ理由。適用される `.clang-tidy` は
+#     コンパイル中の翻訳単位の位置で決まるため、ここにも登録する）。
+InheritParentConfig: true
+Checks: >
+  -readability-function-cognitive-complexity,
+  -readability-identifier-naming,
+  -readability-identifier-length,
+  -cppcoreguidelines-avoid-non-const-global-variables,
+  -cppcoreguidelines-owning-memory,
+  -cppcoreguidelines-avoid-goto,
+  -bugprone-unchecked-optional-access,
+  -clang-analyzer-optin.core.EnumCastOutOfRange,
+  -modernize-use-designated-initializers,
+  -readability-use-anyofallof,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -readability-redundant-member-init,
+  -cppcoreguidelines-non-private-member-variables-in-classes,
+  -performance-unnecessary-copy-initialization,
+  -cppcoreguidelines-macro-usage

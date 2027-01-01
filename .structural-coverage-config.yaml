@@ -1,0 +1,5 @@
+exclude:
+  - src/fuse/main.cpp
+  - src/dump/main.cpp
+  - src/format/main.cpp
+  - src/umount/main.cpp

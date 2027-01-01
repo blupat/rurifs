@@ -1,0 +1,16 @@
+# src/device/ だけに効く追加設定。親 (.clang-tidy) の設定を引き継ぐ。
+#
+# cppcoreguidelines-pro-type-vararg を外す理由:
+#   POSIX の ::open と ::ioctl は可変長引数として宣言されている
+#   (`int open(const char*, int, ...)` / `int ioctl(int, unsigned long, ...)`)。
+#   これらを呼ばずに光学ドライブを開く手段はない。
+#   ADR A-9 により `// NOLINT` は書けないため、設定で外すほかない。
+#
+# 影響範囲を src/device/ に閉じているのは、::open / ::ioctl を呼ぶ層がここだけだからである。
+# ただしこの層の中でも、可変長引数のシステムコールを呼んでよいのは
+# posix_system_calls.cpp（SystemCalls のシーム実装）に限る。
+# 他のファイルが ::open / ::ioctl を直接呼んでいたら、それはシームの回避であり
+# レビューで指摘する（機械では検出できない唯一の項目）。
+InheritParentConfig: true
+Checks: >
+  -cppcoreguidelines-pro-type-vararg

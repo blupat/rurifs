@@ -1,0 +1,12 @@
+# LeakSanitizer の抑制リスト。E2Eテストが実際に `rurifs` プロセスを起動する
+# ため、`src/`/`tests/support/` のどのユニット/統合テストでも踏まなかった
+# libfuse3 自身の内部リークがここで初めて検出される。
+#
+# 調査記録 (2026-09-13, M3-c):
+# `fuse_opt_add_arg()`(libfuse3.so.3内部、`fuse_opt_parse()`→`fuse_session_new()`
+# 経由。src/fuse/main.cpp の `fuse_session_new()` 呼び出しから到達する)が、
+# 引数配列の realloc と strdup した文字列を解放しない。マウント1回につき
+# 25バイト(直接16バイト+間接9バイト)の固定量であり、要求のたびに増える
+# リークではない。libfuse3 (Ubuntu 24.04 パッケージ版、apt) 自身の実装に
+# 起因し、rurifs 側のコードでは回避できない。
+leak:fuse_opt_add_arg

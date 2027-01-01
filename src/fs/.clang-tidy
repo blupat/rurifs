@@ -1,0 +1,14 @@
+# ルートの設定を打ち消さず、ここで外すものだけを足す。
+InheritParentConfig: true
+
+# readability-convert-member-functions-to-static:
+#   `FileSystem` は要求 1 件の入口を 1 つのクラスに集めた面である。`readdir()` /
+#   `readlink()` はインスタンスの状態を読まない
+#   ため、このチェックは静的メンバ関数への変更を求める。ただし
+#   docs/design/functional-design/functional-design-fs.md はこの 2 つを `const` メンバ関数として公開し、
+#   F-21 は readdirplus を含む属性の経路がすべて `AttrPolicy::apply()` を通ることを
+#   定める。静的にすると呼び出し側が `FileSystem::readdir(...)` と
+#   `fs.getattr(...)` の 2 つの書き方を持つことになり、上記の経路を実装した時点で
+#   元へ戻すことになる。
+Checks: >
+  -readability-convert-member-functions-to-static
