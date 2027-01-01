@@ -13,4 +13,5 @@ home-user u
 
 # 送信専用のメールアドレス。
 email noreply@anthropic.com
+email noreply@github.com
 email *@users.noreply.github.com
