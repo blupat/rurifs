@@ -19,7 +19,7 @@
 #   bash .claude/skills/sanitizers/scripts/run_sanitizers.sh [asan|tsan|all]
 #
 # 環境変数で構成を上書きできる:
-#   SANITIZER_CXX_COMPILER  C++ コンパイラ（既定 clang++-20）
+#   SANITIZER_CXX_COMPILER  C++ コンパイラ（既定 clang++）
 #   SANITIZER_C_COMPILER    C コンパイラ。設定したときだけ C 側も構成する
 #
 # 終了コード:
@@ -33,7 +33,7 @@ repo_root="$(cd "${script_dir}/../../../.." && pwd)"
 cd "${repo_root}"
 
 target="${1:-all}"
-cxx_compiler="${SANITIZER_CXX_COMPILER:-clang++-20}"
+cxx_compiler="${SANITIZER_CXX_COMPILER:-clang++}"
 
 case "${target}" in
   asan | tsan | all) ;;

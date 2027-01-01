@@ -14,7 +14,7 @@
 |------|---------|
 | 言語 | C++20 |
 | コンパイラ | clang-20 (LLVM 20) |
-| ビルド | CMake 3.20+ / Ninja（CMakePresets.json で構成を管理） |
+| ビルド | CMake 3.24+ / Ninja（CMakePresets.json で構成を管理） |
 | テスト | Google Test |
 | コード品質 | clang-format / clang-tidy |
 | 実行環境 | devcontainer |
@@ -303,10 +303,11 @@ AI は議論の中で開発計画書を読み、必要なら計画書を直し�
 
 1. 要求定義書と設計文書から P0 機能の一覧を読み込む
 2. `.steering/YYYYMMDD-mvp-implementation/` に作業ドキュメントを作成
-3. P0 機能を順番に、計画 → 文書の更新 → 実装 → 検証の順で進める
-4. サブエージェントを起動して実装の品質検証（ビルド・テスト・静的解析）を自動実行する
-5. 別のサブエージェントを起動して、更新した文書の記述が実装と合っているかを確かめ、指摘があればその場で直す
-6. 別のサブエージェントを起動して設計方針レビューを行う。指摘があれば `ideas/` にメモを保存する（指摘は検証済みの方針を既定として書く。覆す場合はメモを編集してから、メモの冒頭が示すコマンド（`/add-feature` または `/update-docs`）に渡す）
+3. サブエージェントを起動して、作業計画が設計文書の規範に反していないかを確かめ、指摘があれば計画を直す
+4. P0 機能を順番に、計画 → 文書の更新 → 実装 → 検証の順で進める
+5. サブエージェントを起動して実装の品質検証（ビルド・テスト・静的解析）を自動実行する
+6. 別のサブエージェントを起動して、更新した文書の記述が実装と合っているかを確かめ、指摘があればその場で直す
+7. 別のサブエージェントを起動して設計方針レビューを行う。指摘があれば `ideas/` にメモを保存する（指摘は検証済みの方針を既定として書く。覆す場合はメモを編集してから、メモの冒頭が示すコマンド（`/add-feature` または `/update-docs`）に渡す）
 
 > **注記**: サブエージェントによる品質検証・設計方針レビューを含むため、完了まで数分かかる場合があります。
 
@@ -398,25 +399,19 @@ Claude Code が作業計画（`.steering/` の 3 ファイル）を生成し、�
 区切ってください。」
 ```
 
-3. 作成後は `/review-docs` で計画を確認できます。
-
-```
-/review-docs .steering/<日付>-<機能名>/tasklist.md
-```
-
-4. ディレクトリのパスを渡して実装を依頼します。
+3. ディレクトリのパスを渡して実装を依頼します。
 
 ```
 /add-feature .steering/<日付>-<機能名>/ --phase
 ```
 
-Claude Code は作業計画を生成せず、渡された計画をそのまま使います。計画が実装に使える形になっていない場合は、理由を報告して停止します。
+Claude Code は作業計画を生成せず、渡された計画をそのまま使います。計画が実装に使える形になっていない場合と、設計文書の規範に反している場合は、理由を報告して停止します。
 
 ##### `--phase` を付けたときの進み方
 
 `--phase` は A・B どちらの進め方でも使えます。付けると次の位置で停止します。
 
-- A の進め方で、作業計画を立て終えた時点
+- A の進め方で、作業計画を立て、計画のレビューを終えた時点
 - `tasklist.md` の `## フェーズ` 見出し 1 つ分のタスクを終えた時点
 - B の進め方で、渡した計画に Claude Code が補足を加えた時点
 
@@ -516,12 +511,11 @@ Claude Code のタスクが完了した後、更新されたドキュメント�
 ├── tests/                      # テストコード
 ├── docs/                       # ドキュメント
 │   ├── process-guidelines.md   # プロセスガイドライン
-│   ├── devcontainer-rebuild.md # devcontainer リビルド手順
 │   ├── prd/                    # 要求定義書
 │   ├── plan/                   # 開発計画書・課題管理表
 │   └── design/                 # 設計文書
 ├── ideas/                      # 壁打ち・アイデアメモ（プロセスへの入力となる下書き）
-├── scripts/                    # 品質ゲートの入口・開発環境の保守
+├── scripts/                    # 品質ゲートの入口
 ├── cmake/                      # CMake モジュール（中身はプロジェクト固有）
 ├── unversioned/                # 外部から入手した参考資料（プロセス管理対象外・gitignore 対象）
 ├── .steering/                  # 作業単位の計画・タスクリスト（今回何をするか）
@@ -554,9 +548,8 @@ Claude Code のタスクが完了した後、更新されたドキュメント�
 | `CMakePresets.json` | `dev` / `release` の 2 構成 |
 | `cmake/.gitkeep` | 空のディレクトリだけ。中身は配布しない |
 | `include/.gitkeep` / `.steering/.gitkeep` / `docs/prd/.gitkeep` / `docs/plan/.gitkeep` / `docs/design/.gitkeep` | 同上 |
-| `scripts/**` | 品質ゲートの入口と開発環境の保守 |
+| `scripts/**` | 品質ゲートの入口 |
 | `docs/process-guidelines.md` | 本書 |
-| `docs/devcontainer-rebuild.md` | `scripts/claude-*.sh` の手順 |
 | `ideas/initial-requirements.md` | `/setup-project` の入力の雛形。骨格のみ（下表） |
 
 | 配布しない | 理由 |
@@ -607,21 +600,10 @@ ctest --test-dir build --output-on-failure
 `-O2 -DNDEBUG` が入ります。Debug 構成では現れない不具合を検出するために回します。
 
 ```bash
-cmake --preset release
+CXX=clang++ cmake --preset release -DBUILD_TESTING=ON
 cmake --build build-release
 ctest --test-dir build-release --output-on-failure
 ```
-
-| 検出できるもの | 理由 |
-|--------------|------|
-| `assert` に依存した実装 | `NDEBUG` で `assert` が消えます。副作用を `assert` の中に書いていると、この構成でだけ実行されません |
-| 最適化で顕在化する未定義動作 | 未初期化変数の読み出しや符号付き整数のオーバーフローは、最適化の有無で挙動が変わります |
-| `-Werror` に触れる未使用変数 | `assert` の中でしか使わない変数は、`NDEBUG` の下で未使用になります |
-
-`assert` に依存する死亡テストはこの構成で成立しません。テスト側で
-`GTEST_SKIP()` を使って対処します（`ctest -E` での除外は使いません）。
-詳細は `development-guidelines` スキルの
-`guides/process.md`「出荷構成での実行」を参照してください。
 
 #### 品質ゲート
 
@@ -634,7 +616,7 @@ ctest --test-dir build-release --output-on-failure
 ./scripts/lint.sh
 
 # 構造カバレッジ（5 ゲート）
-# 計装ビルド build-coverage/ を作り、テストを実行して RC / BC / MC/DC・
+# 計装ビルド build-coverage/ を作り、単体テストだけを実行して RC / BC / MC/DC・
 # functions・計装漏れの 5 ゲートを判定します。
 # 計装フラグは CMake の組み込み変数で直接渡すため、
 # プロジェクト側の CMake コードによる対応を必要としません。
@@ -666,12 +648,6 @@ ctest --test-dir build-release --output-on-failure
 > | `./scripts/coverage.sh` | `.claude/skills/structural-coverage/scripts/run_coverage.sh` |
 > | `./scripts/sanitize.sh` | `.claude/skills/sanitizers/scripts/run_sanitizers.sh` |
 > | `./scripts/traceability.sh` | `.claude/skills/test-traceability/scripts/check_test_traceability.py` |
-
-#### 開発環境の保守
-
-devcontainer をリビルドする前後で Claude Code の状態を退避・復元するスクリプトが
-`scripts/claude-backup.sh` / `scripts/claude-restore.sh` にあります。
-手順は [devcontainer-rebuild.md](devcontainer-rebuild.md) を参照してください。
 
 #### ThreadSanitizer が動かないとき
 

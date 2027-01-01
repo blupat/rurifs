@@ -16,6 +16,8 @@
 
     dirs: [src, include]
     extensions: [c, cc, cpp, cxx, h, hpp, hxx]
+    exclude:
+      - src/path/to/file.cpp
     exceptions:
       mcdc:
         src/path/to/file.cpp: 91.90
@@ -33,9 +35,15 @@ YAML の「キーが無い」と「明示的な空リスト（`dirs: []`）」�
 `dict.get(key, None)` でそのまま表現できる。設定ファイルが bash 構文だった頃に必要だった
 `declare -p` による回りくどい判定は不要になった。
 
+`exclude` は計測対象から外すファイルのプロジェクトルートからの相対パスで、完全一致で照合する。
+単体テストが実行しないファイル（計装データを持たないファイル）を、すべてのゲートの
+対象から外すために使う。存在しないパスと、`exceptions` に同じパスがある場合はエラーにする
+（設定のタイポで除外が黙って効かなくなる事故と、矛盾した設定を防ぐため）。
+
 使い方:
     python3 load_coverage_config.py --dirs
     python3 load_coverage_config.py --extensions
+    python3 load_coverage_config.py --exclude
 """
 
 import os
@@ -100,6 +108,19 @@ def _resolve_extensions(document, path):
     return list(configured)
 
 
+def _resolve_exclude(document, path):
+    configured = _string_list(document, "exclude", path)
+    if configured is None:
+        return []
+    for name in configured:
+        if not os.path.isfile(name):
+            sys.exit(
+                f"error: exclude に指定されたファイルが存在しません: {name}\n"
+                f"  {path} の exclude を確認してください"
+            )
+    return list(configured)
+
+
 def _resolve_exceptions(document, path):
     """クライテリア名 -> {相対パス: 下限値(float)} を返す。"""
     section = document.get("exceptions")
@@ -148,6 +169,7 @@ def load_config(path=DEFAULT_CONFIG_PATH):
         {
           "dirs": [...],                 # 検証済み（存在するディレクトリのみ）
           "extensions": [...],           # ドット無しの拡張子
+          "exclude": [...],              # 計測対象から外すファイル（存在確認済み）
           "exceptions": {"mcdc": {...}, "bc": {...}, "rc": {...}},
         }
     """
@@ -162,20 +184,34 @@ def load_config(path=DEFAULT_CONFIG_PATH):
             f" / 拡張子: {' '.join(extensions) or '(なし)'}"
         )
 
+    exclude = _resolve_exclude(document, path)
+    exceptions = _resolve_exceptions(document, path)
+
+    conflicts = sorted(
+        {name for floors in exceptions.values() for name in floors} & set(exclude)
+    )
+    if conflicts:
+        sys.exit(
+            f"error: exclude と exceptions の両方に指定されたファイルがあります: "
+            f"{', '.join(conflicts)}\n"
+            f"  {path} を確認してください"
+        )
+
     return {
         "dirs": dirs,
         "extensions": extensions,
-        "exceptions": _resolve_exceptions(document, path),
+        "exclude": exclude,
+        "exceptions": exceptions,
     }
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in ("--dirs", "--extensions"):
-        sys.exit(f"usage: {sys.argv[0]} --dirs | --extensions")
+    options = ("--dirs", "--extensions", "--exclude")
+    if len(sys.argv) != 2 or sys.argv[1] not in options:
+        sys.exit(f"usage: {sys.argv[0]} {' | '.join(options)}")
 
     config = load_config()
-    key = "dirs" if sys.argv[1] == "--dirs" else "extensions"
-    for value in config[key]:
+    for value in config[sys.argv[1][2:]]:
         print(value)
 
 

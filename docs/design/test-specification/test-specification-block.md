@@ -28,6 +28,7 @@
 | TU-28-06 | 常に失敗するデバイス、`retry_limit = 2` | `read()` を呼ぶ | 待ちの回数が 2（最後の失敗の後に待たない） |
 | TU-28-07 | Blank Check (SK=8) を返すデバイス | `read()` を呼ぶ | `unrecorded()` が返り、`retries` が 0 |
 | TU-28-19 | 常に ASC=6Fh（SK=5）を返すデバイス、`retry_limit = 3` | `read()` を呼ぶ | ほかのセンスと同じくリトライし、`kDeviceIo` を返して `retries` が 3 |
+| TU-28-20 | 常に MEDIUM ERROR を返すデバイス、既定の `Config`、待ち時間を記録する `Sleeper` | `read()` を呼ぶ | 待ち時間が 100・200・400 ms |
 | TU-28-10 | 失敗を注入したデバイス、ログレベル `kError` | `read()` を呼ぶ | LBA とセンス（SK/ASC/ASCQ）を含む ERROR ログが残る |
 | TU-28-11 | `retry_limit = 0` の設定 | 失敗するデバイスで `read()` を呼ぶ | 1 回だけ発行して失敗し、`retries` が 0 |
 | TU-28-12 | 1 回目に UNIT ATTENTION、2 回目に成功するデバイス | `read()` を呼ぶ | 成功し、`retries` が 0（UNIT ATTENTION は `DeviceSession` が処理する） |
@@ -146,6 +147,8 @@
 | TU-31-47 | 途中の 1 ECC ブロックだけが Blank Check を返すデバイス | `cache()` した場合と、しない場合のそれぞれで、その ECC ブロックを含む転送の範囲で `load()` を呼ぶ | その ECC ブロックだけがゼロで、前後の ECC ブロックは装置の内容で返る |
 | TU-31-48 | 隙間がチャンクより短い 2 つの区間からなる範囲を `cache()` した prefetcher | 前の区間で `load()` を呼び、続けて後ろの区間で `load()` を呼ぶ | 1 回目で隙間ごと 1 つのチャンクとして読み、2 回目は装置を読まない |
 | TU-31-49 | SRM-POW の BD-R で 2 トラックのデバイスに、トラック 1 の終わりとトラック 2 の先頭の区間を、隙間がチャンクより短くなるように `cache()` した prefetcher | トラック 2 の区間の位置で `load()` を呼ぶ | 装置の内容と同じバイト列を返す。トラック 1 の LRA より後ろは読まない |
+| TU-31-51 | 隣り合う 2 つのチャンクを `load()` した `ChunkStore` | 2 つにまたがる範囲で `copy_blocks()` を呼ぶ | 範囲の全体が装置の内容と同じバイト列で返る |
+| TU-31-52 | 間のチャンクを除いた 2 つのチャンクを `load()` した `ChunkStore` | 除いたチャンクを含む範囲で `copy_blocks()` を呼ぶ | 空を返す |
 
 ## BlockCache の補助型
 
@@ -199,6 +202,8 @@ TU-46。`ImageOpticalDevice` に読み出し結果とエラーを仕込み、`De
 | TU-46-26 | 前の `Turn` が終わっていない `Turn` で先読みし、`Turn` を待つ間に別の要求がそのブロックをキャッシュに入れる | `prefetch_block()` を呼ぶ | `Turn` が来た後、表を引き直して装置を読まずに `kCached` を返す |
 | TU-46-27 | 先読みが装置を読んでいる間に、`Turn` を渡さない読み出しが同じブロックを表に入れる | 同上 | 読んだデータで表を上書きせず `kCached` を返す（常駐バイト数・先読み数が二重に増えない） |
 | TU-46-28 | `MediumWatch` がメディア交換を検出した `DeviceIoLock` と、検出していない `DeviceIoLock` | `medium_changed()` を呼ぶ | 前者は `true`、後者は `false` |
+| TU-46-29 | 読み出しで表に入れた ECC ブロック | `forget()` でそのブロックを外してから `read_block()` を呼ぶ | 装置からもう一度読み（ミスが 2 になる）、`statistics()` の常駐バイト数が外した分だけ減っていた |
+| TU-46-30 | 表に無い ECC ブロック | `forget()` を呼ぶ | 何も起きず、常駐バイト数が変わらない |
 
 > **番号 TU-46-11 は欠番とし、再利用しない。**ASC 6Fh を特別に扱うのをやめた（functional-design-device.md「SenseData」）。
 

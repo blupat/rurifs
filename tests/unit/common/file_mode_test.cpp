@@ -1,19 +1,21 @@
-#include "blurayfs/common/file_mode.hpp"
+#include "rurifs/common/file_mode.hpp"
 
 #include <gtest/gtest.h>
 #include <sys/stat.h>
 
 #include <cstdint>
 
-#include "blurayfs/common/types.hpp"
+#include "rurifs/common/types.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::uint32_t kAllPermissions =
     kUdfPermissionOwnerRead | kUdfPermissionOwnerWrite | kUdfPermissionOwnerExecute |
     kUdfPermissionGroupRead | kUdfPermissionGroupWrite | kUdfPermissionGroupExecute |
     kUdfPermissionOtherRead | kUdfPermissionOtherWrite | kUdfPermissionOtherExecute;
+constexpr std::uint32_t kDeletePermissions =
+    kUdfPermissionOwnerDelete | kUdfPermissionGroupDelete | kUdfPermissionOtherDelete;
 
 // TU-38-01
 TEST(FileModeTest, MapsTheOwnerPermissions) {
@@ -81,5 +83,32 @@ TEST(FileModeTest, LeavesTheTypeBitsClearForAKindItCannotName) {
   EXPECT_EQ(inode_mode_of(static_cast<FileKind>(0xFFU), kAllPermissions), 0000777U);
 }
 
+// TU-38-11
+TEST(FileModeTest, WritesTheRwxBitsOfTheModeIntoThePermissions) {
+  EXPECT_EQ(udf_permissions_of(0100751U) & kAllPermissions,
+            kUdfPermissionOwnerRead | kUdfPermissionOwnerWrite | kUdfPermissionOwnerExecute |
+                kUdfPermissionGroupRead | kUdfPermissionGroupExecute | kUdfPermissionOtherExecute);
+}
+
+// TU-38-12
+TEST(FileModeTest, LetsOnlyTheOwnerChangeTheAttributes) {
+  EXPECT_EQ(udf_permissions_of(0), kUdfPermissionOwnerChangeAttribute);
+}
+
+// TU-38-13
+TEST(FileModeTest, LetsTheOwnerDeleteWhenTheOwnerCanWrite) {
+  EXPECT_EQ(udf_permissions_of(0200U) & kDeletePermissions, kUdfPermissionOwnerDelete);
+}
+
+// TU-38-14
+TEST(FileModeTest, LetsTheGroupDeleteWhenTheGroupCanWrite) {
+  EXPECT_EQ(udf_permissions_of(0020U) & kDeletePermissions, kUdfPermissionGroupDelete);
+}
+
+// TU-38-15
+TEST(FileModeTest, LetsOthersDeleteWhenOthersCanWrite) {
+  EXPECT_EQ(udf_permissions_of(0002U) & kDeletePermissions, kUdfPermissionOtherDelete);
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

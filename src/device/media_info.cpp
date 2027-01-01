@@ -1,20 +1,20 @@
-#include "blurayfs/device/media_info.hpp"
+#include "rurifs/device/media_info.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/device/optical_device.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/device/optical_device.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::uint16_t kProfileBdRom = 0x0040;
 constexpr std::uint16_t kProfileBdRRandom = 0x0042;
-constexpr std::uint16_t kProfileBdRe = 0x0043;
 
 constexpr std::size_t kCurrentProfileOffset = 6;
 
@@ -31,6 +31,10 @@ constexpr std::size_t kFeatureFlagsOffset = kConfigurationHeaderSize + 2;
 constexpr std::uint8_t kFeatureCurrentBit = 0x01;
 constexpr std::size_t kRemovableMediumFlagsOffset = kConfigurationHeaderSize + 4;
 constexpr std::uint8_t kRemovableMediumLoadBit = 0x10;
+constexpr std::size_t kStreamWritingFlagsOffset = kConfigurationHeaderSize + 4;
+constexpr std::uint8_t kStreamWritingBit = 0x01;
+constexpr std::size_t kVnrFlagsOffset = kConfigurationHeaderSize + 4;
+constexpr std::uint8_t kVnrBit = 0x01;
 
 constexpr std::size_t kSessionLsbOffset = 3;
 constexpr std::size_t kSessionMsbOffset = 33;
@@ -42,6 +46,12 @@ constexpr std::size_t kTrackSizeOffset = 24;
 constexpr std::size_t kLastRecordedOffset = 28;
 constexpr std::uint8_t kNextWritableValidBit = 0x01;
 constexpr std::uint8_t kLastRecordedValidBit = 0x02;
+
+constexpr std::size_t kCapacityListLengthOffset = 3;
+constexpr std::size_t kCapacityBlocksOffset = 4;
+constexpr std::size_t kDescriptorTypeOffset = 8;
+constexpr std::uint8_t kCapacityDescriptorSize = 8;
+constexpr std::uint8_t kDescriptorTypeMask = 0x03;
 
 Error too_short(std::string_view command, std::size_t expected, std::size_t actual) {
   std::string detail{command};
@@ -63,6 +73,25 @@ DiscStatus disc_status_of(std::uint8_t bits) noexcept {
     default:
       return DiscStatus::kOther;
   }
+}
+
+std::optional<CapacityDescriptorType> descriptor_type_of(std::uint8_t bits) noexcept {
+  switch (bits & kDescriptorTypeMask) {
+    case 1:
+      return CapacityDescriptorType::kUnformatted;
+    case 2:
+      return CapacityDescriptorType::kFormatted;
+    case 3:
+      return CapacityDescriptorType::kUnknownCapacity;
+    default:
+      return std::nullopt;
+  }
+}
+
+Error malformed_format_capacity(std::string_view reason) {
+  std::string detail{"READ FORMAT CAPACITIES response is malformed: "};
+  detail.append(reason);
+  return Error{.code = ErrorCode::kDeviceIo, .sense = {}, .lba = {}, .detail = std::move(detail)};
 }
 
 std::uint8_t byte_at(std::span<const std::byte> data, std::size_t offset) noexcept {
@@ -204,6 +233,36 @@ Result<bool> parse_removable_medium_load(std::span<const std::byte> response) {
   return (byte_at(response, kRemovableMediumFlagsOffset) & kRemovableMediumLoadBit) != 0;
 }
 
+Result<bool> parse_stream_writing(std::span<const std::byte> response) {
+  if (response.size() < kConfigurationHeaderSize) {
+    return too_short("GET CONFIGURATION", kConfigurationHeaderSize, response.size());
+  }
+  if (response.size() <= kStreamWritingFlagsOffset) {
+    return false;
+  }
+  if (scsi_be16(response, kFeatureCodeOffset) != kFeatureRealTimeStreaming) {
+    return false;
+  }
+  const bool is_current = (byte_at(response, kFeatureFlagsOffset) & kFeatureCurrentBit) != 0;
+  const bool can_stream = (byte_at(response, kStreamWritingFlagsOffset) & kStreamWritingBit) != 0;
+  return is_current && can_stream;
+}
+
+Result<bool> parse_vnr_writing(std::span<const std::byte> response) {
+  if (response.size() < kConfigurationHeaderSize) {
+    return too_short("GET CONFIGURATION", kConfigurationHeaderSize, response.size());
+  }
+  if (response.size() <= kVnrFlagsOffset) {
+    return false;
+  }
+  if (scsi_be16(response, kFeatureCodeOffset) != kFeatureBdWrite) {
+    return false;
+  }
+  const bool is_current = (byte_at(response, kFeatureFlagsOffset) & kFeatureCurrentBit) != 0;
+  const bool can_vnr = (byte_at(response, kVnrFlagsOffset) & kVnrBit) != 0;
+  return is_current && can_vnr;
+}
+
 Result<DiscInformation> parse_disc_information(std::span<const std::byte> response) {
   if (response.size() < kDiscInformationMinSize) {
     return too_short("READ DISC INFORMATION", kDiscInformationMinSize, response.size());
@@ -236,4 +295,19 @@ Result<TrackInformation> parse_track_information(std::span<const std::byte> resp
   };
 }
 
-}  // namespace blurayfs
+Result<FormatCapacity> parse_format_capacity(std::span<const std::byte> response) {
+  if (response.size() < kFormatCapacitiesResponseSize) {
+    return too_short("READ FORMAT CAPACITIES", kFormatCapacitiesResponseSize, response.size());
+  }
+  if (byte_at(response, kCapacityListLengthOffset) < kCapacityDescriptorSize) {
+    return malformed_format_capacity("no capacity descriptor");
+  }
+  const std::optional<CapacityDescriptorType> type =
+      descriptor_type_of(byte_at(response, kDescriptorTypeOffset));
+  if (!type.has_value()) {
+    return malformed_format_capacity("reserved descriptor type");
+  }
+  return FormatCapacity{.type = *type, .blocks = scsi_be32(response, kCapacityBlocksOffset)};
+}
+
+}  // namespace rurifs

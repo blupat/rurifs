@@ -1,31 +1,35 @@
-// `blurayfs` をサブプロセスとして起動するE2Eテスト用の支援コード。
-#ifndef BLURAYFS_TESTS_SUPPORT_E2E_MOUNTED_FIXTURE_HPP
-#define BLURAYFS_TESTS_SUPPORT_E2E_MOUNTED_FIXTURE_HPP
+// `rurifs` をサブプロセスとして起動するE2Eテスト用の支援コード。
+#ifndef RURIFS_TESTS_SUPPORT_E2E_MOUNTED_FIXTURE_HPP
+#define RURIFS_TESTS_SUPPORT_E2E_MOUNTED_FIXTURE_HPP
 
 #include <sys/types.h>
 
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <vector>
 
-namespace blurayfs::e2e {
+namespace rurifs::e2e {
 
 // `/dev/fuse` を開けるかどうかを返す。開けない環境ではE2Eテストを
 // `GTEST_SKIP()` する（M3-c 実装方針メモ「論点2」）。`fuse_session_mount()`
 // 到達前に失敗する起動失敗系テストはこの確認を行わない。
 [[nodiscard]] bool fuse_device_available();
 
-// `blurayfs --image <image_path> <mountpoint> -f` を起動し、マウント完了
+// テスト用の `rurifs` を `<image_path> <mountpoint> -f` で起動し、マウント完了
 // まで待つ RAII フィクスチャ。デストラクタで `fusermount3 -u` を実行する。
 // マウントに失敗した場合はコンストラクタが例外を送出する
 // （GTestのFatal assertionはコンストラクタで使えないため）。
 class MountedImage {
  public:
-  // `extra_args` は `-f` の後ろに追加で渡すマウントオプション（例:
-  // `-o uid=`・`-o allow_other`）を検証する将来のE2Eテスト向けに用意した
-  // 拡張点であり、現時点の呼び出し元はすべて省略値（空）を使う。
+  // `extra_args` は `-f` の後ろに追加で渡すマウントオプション（例: `-o uid=`）。
+  // `extra_environment` はデーモンの環境に足す `名前=値`（例: 仮想ディスクの記録の待ち時間
+  // `RURIFS_TEST_WRITE_DELAY_MS=100`）。`log_path`
+  // を渡すと、デーモンの標準エラー出力をそこへ書く。
   explicit MountedImage(const std::filesystem::path& image_path,
-                        std::vector<std::string> extra_args = {});
+                        std::vector<std::string> extra_args = {},
+                        std::vector<std::string> extra_environment = {},
+                        const std::filesystem::path& log_path = {});
   ~MountedImage();
 
   MountedImage(const MountedImage&) = delete;
@@ -47,11 +51,26 @@ class MountedImage {
   // シグナルで後始末して終わる経路を確かめるため。以降の `unmount()` は同じ結果を返す。
   int stop_with_signal(int signal);
 
+  // ほかの手段（`rurifs-umount` など）で外したマウントのデーモンが終わるのを待ち、終了コードを
+  // 返す。以降の `unmount()` は同じ結果を返す。`expected` は正しい終了コード。
+  int wait_for_exit(int expected = 0);
+
+  // `fusermount3 -u` を実行し、デーモンが終わるのを待たない。後で `wait_for_exit()` を呼ぶ。
+  void detach() const;
+
   // `stop_with_signal()` でデーモンが終わった後も、マウントが残っていたか。
   [[nodiscard]] bool left_mounted_after_signal() const noexcept;
 
+  // デーモンが SIGKILL で止まるのを待ち、残ったマウントを外す。SIGKILL で止まったか。
+  // 異常終了を作るテスト（仮想ディスクの RURIFS_TEST_KILL_AFTER_WRITES）が使う。
+  // 終了コードを検査しない。以降の `unmount()` は -1 を返す
+  bool wait_until_killed();
+
+  // デーモンへ SIGKILL を送り、`wait_until_killed()` する
+  bool kill();
+
  private:
-  int wait_for_daemon();
+  int wait_for_daemon(int expected = 0);
 
   std::filesystem::path mountpoint_;
   ::pid_t daemon_pid_ = -1;
@@ -60,16 +79,24 @@ class MountedImage {
   bool left_mounted_after_signal_ = false;
 };
 
+// `-o log_level=debug` でマウントしたデーモンのログ `log_path`
+// で、データを書いた書き出しのラウンドが `rounds` 回終わるまで待つ。10
+// 秒のうちに終わったか。空きは書いた直後に変わるので、書き出しを待つのに使えない。
+[[nodiscard]] bool wait_for_flushes(const std::filesystem::path& log_path, std::size_t rounds);
+
 // サブプロセスの実行結果。
 struct ProcessResult {
   int exit_code = -1;
   std::string stderr_output;
 };
 
-// `blurayfs` を `args` で起動し、終了まで待って結果を返す。マウントの成立を
+// `rurifs` を `args` で起動し、終了まで待って結果を返す。マウントの成立を
 // 前提にしないため、起動失敗系テスト（実際にマウントされない経路）に使う。
-[[nodiscard]] ProcessResult run_blurayfs(const std::vector<std::string>& args);
+[[nodiscard]] ProcessResult run_rurifs(const std::vector<std::string>& args);
 
-}  // namespace blurayfs::e2e
+// `binary` を `args` で起動し、終了まで待って結果を返す。
+[[nodiscard]] ProcessResult run_program(const char* binary, const std::vector<std::string>& args);
 
-#endif  // BLURAYFS_TESTS_SUPPORT_E2E_MOUNTED_FIXTURE_HPP
+}  // namespace rurifs::e2e
+
+#endif  // RURIFS_TESTS_SUPPORT_E2E_MOUNTED_FIXTURE_HPP

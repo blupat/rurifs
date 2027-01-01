@@ -8,7 +8,7 @@
 #include "support/image/icb_builder.hpp"
 #include "support/image/image_builder.hpp"
 
-namespace image = blurayfs::image;
+namespace image = rurifs::image;
 
 namespace {
 
@@ -27,9 +27,9 @@ std::vector<std::byte> to_bytes(std::string_view text) {
 }
 
 std::vector<std::byte> attributes() {
-  std::vector<std::byte> all = image::encode_blurayfs_xattr_attribute("user.foo", to_bytes("bar"));
+  std::vector<std::byte> all = image::encode_rurifs_xattr_attribute("user.foo", to_bytes("bar"));
   const std::vector<std::byte> application =
-      image::encode_application_use_attribute("*blurayfs test", to_bytes("use"));
+      image::encode_application_use_attribute("*rurifs test", to_bytes("use"));
   all.insert(all.end(), application.begin(), application.end());
   return all;
 }

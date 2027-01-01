@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-namespace blurayfs::image {
+namespace rurifs::image {
 namespace {
 
 std::vector<std::byte> to_bytes(std::string_view text) {
@@ -82,4 +82,4 @@ TEST(ImageUdfCrcTest, ChecksumIgnoresBytesBeyondTag) {
 }
 
 }  // namespace
-}  // namespace blurayfs::image
+}  // namespace rurifs::image

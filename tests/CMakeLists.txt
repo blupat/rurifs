@@ -9,18 +9,18 @@
 
 # --- 仮想ディスクイメージ生成器 ------------------------------------------------
 # src/ に依存させない (repository-structure.md)。
-# リンクするのは標準ライブラリのみで、blurayfs_* のどのターゲットも参照しない。
+# リンクするのは標準ライブラリのみで、rurifs_* のどのターゲットも参照しない。
 add_library(
-  blurayfs_image_support STATIC
+  rurifs_image_support STATIC
   support/image/icb_builder.cpp
   support/image/image_builder.cpp
   support/image/udf_crc.cpp
   support/image/udf_unicode.cpp)
 
-target_include_directories(blurayfs_image_support
+target_include_directories(rurifs_image_support
                            PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
-target_link_libraries(blurayfs_image_support PRIVATE blurayfs_compiler_options)
+target_link_libraries(rurifs_image_support PRIVATE rurifs_compiler_options)
 
 add_subdirectory(unit)
 add_subdirectory(integration)

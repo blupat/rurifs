@@ -1,8 +1,8 @@
-#include "blurayfs/block/block_read_outcome.hpp"
+#include "rurifs/block/block_read_outcome.hpp"
 
 #include <gtest/gtest.h>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 // TU-26-01
@@ -32,4 +32,4 @@ TEST(BlockReadOutcomeTest, ZeroLengthRecordedIsNotUnrecorded) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

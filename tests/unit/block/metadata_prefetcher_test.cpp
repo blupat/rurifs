@@ -1,4 +1,4 @@
-#include "blurayfs/block/metadata_prefetcher.hpp"
+#include "rurifs/block/metadata_prefetcher.hpp"
 
 #include <gtest/gtest.h>
 
@@ -11,13 +11,13 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/optical_device.hpp"
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/device/optical_device.hpp"
+#include "rurifs/device/sense_data.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::uint64_t kTotalBlocks = 4096;
@@ -1099,5 +1099,48 @@ TEST(MetadataPrefetcherTest, ReadsTheNextTrackAfterAnAbsorbedGapWithoutReadingPa
             std::uint64_t{32 + 64} * kLogicalBlockSize);
 }
 
+// TU-31-51
+TEST(MetadataPrefetcherTest, CopiesARangeAcrossTwoChunks) {
+  // Given
+  Harness harness;
+  ASSERT_TRUE(harness.ready());
+  const Result<ChunkStore> result = harness.prefetcher->load(
+      std::vector<Chunk>{Chunk{.start_lba = 0, .block_count = kChunkBlocks},
+                         Chunk{.start_lba = kChunkBlocks, .block_count = kChunkBlocks}});
+  const ChunkStore* store = result.value_or_null();
+  ASSERT_NE(store, nullptr);
+  constexpr Lba kStart = kChunkBlocks - 3;
+  constexpr std::uint64_t kCount = 8;
+
+  // When
+  const std::vector<std::byte> copied = store->copy_blocks(
+      std::vector<PhysicalExtent>{PhysicalExtent{.start_lba = kStart, .block_count = kCount}});
+
+  // Then
+  const std::vector<std::byte> image = make_image();
+  const std::span<const std::byte> expected = std::span<const std::byte>{image}.subspan(
+      kStart * kLogicalBlockSize, kCount * kLogicalBlockSize);
+  EXPECT_TRUE(std::ranges::equal(copied, expected));
+}
+
+// TU-31-52
+TEST(MetadataPrefetcherTest, CopiesNothingWhenABlockOfTheRangeIsMissing) {
+  // Given
+  Harness harness;
+  ASSERT_TRUE(harness.ready());
+  const Result<ChunkStore> result = harness.prefetcher->load(
+      std::vector<Chunk>{Chunk{.start_lba = 0, .block_count = kChunkBlocks},
+                         Chunk{.start_lba = 2 * kChunkBlocks, .block_count = kChunkBlocks}});
+  const ChunkStore* store = result.value_or_null();
+  ASSERT_NE(store, nullptr);
+
+  // When
+  const std::vector<std::byte> copied = store->copy_blocks(
+      std::vector<PhysicalExtent>{PhysicalExtent{.start_lba = 0, .block_count = 3 * kChunkBlocks}});
+
+  // Then
+  EXPECT_TRUE(copied.empty());
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

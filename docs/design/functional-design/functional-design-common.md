@@ -29,7 +29,7 @@ classDiagram
     class Logger {
         -atomic~LogLevel~ level_
         -vector~unique_ptr~Sink~~ sinks_
-        -mutex mu_
+        -mutex mutex_
         +set_level(level: LogLevel) void
         +add_sink(sink: SinkPtr) void
         +enabled(level: LogLevel) bool
@@ -42,7 +42,6 @@ classDiagram
     }
 
     class StderrSink {
-        -bool colorize_
         +write(level: LogLevel, msg: string_view) void
     }
 
@@ -53,7 +52,8 @@ classDiagram
     }
 
     class MemorySink {
-        -RingBuffer~string~ records_
+        -vector~string~ records_
+        -size_t capacity_
         +write(level: LogLevel, msg: string_view) void
         +records() span~const string~
     }
@@ -70,9 +70,65 @@ classDiagram
         +atomic~uint64~ metadata_extent_bytes
         +atomic~uint64~ chunk_bytes
         +atomic~uint64~ transfer_bytes
+        +atomic~uint64~ flush_rounds
+        +atomic~uint64~ flush_rounds_started
+        +atomic~uint64~ flush_throttles
+        +atomic~uint64~ flushed_ecc_blocks
+        +atomic~uint64~ flushed_data_bytes
+        +atomic~uint64~ padding_flush_interval
+        +atomic~uint64~ padding_dirty_limit
+        +atomic~uint64~ padding_low_space
+        +atomic~uint64~ padding_unmount
+        +atomic~uint64~ fallocate_calls
+        +atomic~uint64~ fallocate_bytes
         +snapshot() StatisticsView
     }
 
+    class SocketCalls {
+        <<interface>>
+        +open_socket(is_blocking: bool) int
+        +bind_name(fd: int, name: string) int
+        +listen_on(fd: int) int
+        +accept_waiting(fd: int) int
+        +connect_name(fd: int, name: string) int
+        +peer_of(fd: int, out: PeerProcess*) int
+        +send_text(fd: int, text: string_view) long
+        +receive_text(fd: int, out: span~char~) long
+        +close_fd(fd: int) int
+        +wait_briefly() void
+        +last_errno() int
+    }
+
+    class PosixSocketCalls
+
+    class ScopedFd {
+        -SocketCalls* calls_
+        -int fd_
+        +get() int
+    }
+
+    class PeerProcess {
+        +int pid
+        +uint32 uid
+    }
+
+    class MountEntry {
+        +string mountpoint
+        +string source
+        +optional~uint32~ user_id
+    }
+
+    class UnmountOutcome {
+        <<enumeration>>
+        kSucceeded
+        kNotFlushed
+        kMediumChanged
+        kSessionFailed
+    }
+
+    PosixSocketCalls ..|> SocketCalls
+    SocketCalls ..> PeerProcess
+    ScopedFd --> SocketCalls
     Logger *-- Sink
     Logger ..> LogLevel
     Sink <|.. StderrSink
@@ -141,17 +197,15 @@ private:
 - 呼び出し元のファイル名はディレクトリ部を落として出す。ログ 1 行を短く保つためである。落とすのは最後の`/`の後ろを取る式 1 つで行い、
   区切りが無いときは`rfind`が返す`npos`に 1 を足して 0 になることを使う。分岐を持たないため、パスの形による網羅漏れが起きない
 - **メッセージは英語(ASCII)で組み立てる**(PRD 言語ポリシー / F-12)。
-  ロケール依存の整形を避けるため、数値の書式化には `std::format` の既定
-  (ロケール非依存)を用い、`std::locale` を注入する形式(`std::format(std::locale…)`)や
-  `std::setlocale` は使わない。ソースコード上のコメントは日本語のままでよい
-- `Error::message` が保持する説明文字列も英語とする。ログへそのまま流れるため
+  数値は `std::to_string()` などで文字列にして連結し、`std::setlocale` は使わない。ソースコード上のコメントは日本語のままでよい
+- `Error::detail` が保持する説明文字列も英語とする。ログへそのまま流れるため
   (`functional-design-error-handling.md`「内部エラー型」を参照)
 
 ## Sink
 
 **説明**: ログの出力先を多態で差し替えるための抽象基底。`StderrSink`（標準エラー
 出力）、`SyslogSink`（`syslog(3)`）、`MemorySink`（メモリ上への蓄積。ユニットテストが
-ログ出力を検証するために使う）の3つの具象実装を持つ。`blurayfs` では、どれを使うかを
+ログ出力を検証するために使う）の3つの具象実装を持つ。`rurifs` では、どれを使うかを
 `make_default_sink()`が起動オプションから決める (F-12)。
 
 **責務**: `Logger::log()`が整形した1行を、具象実装ごとの方法で書き出す。
@@ -230,11 +284,11 @@ private:
 - `MemorySink` はユニットテストがログ出力を検証するためのもの
 - **既定は syslog、foreground 実行では標準エラーへ切り替える** (F-12)。`-f` を付けないと
   `fuse_daemonize()` が標準エラーを`/dev/null`へつなぎ替えるため、標準エラーには残らない。
-  `main.cpp`は`openlog("blurayfs", LOG_PID, LOG_DAEMON)`の後、`startup()`より前に
+  `main.cpp`は`openlog("rurifs", LOG_PID, LOG_DAEMON)`の後、`startup()`より前に
   `Logger::set_level()`と`add_sink(make_default_sink(...))`を行い、マウント処理中のログも残す
 - `SyslogSink`の書き手を差し替えられるのは、ユニットテストが priority と 1 行を
   syslog を経ずに確かめるためである（`BlockCache::ReadBarrier`と同じ関数ポインタの形）
-- `blurayfs-dump`は`Sink`を登録せず、ログを捨てる。解析の失敗と対応範囲の判定はレポートに出る (F-11) ため、
+- `rurifs-dump`は`Sink`を登録せず、ログを捨てる。解析の失敗と対応範囲の判定はレポートに出る (F-11) ため、
   ログとして重ねて出さない
 
 ## Statistics
@@ -262,6 +316,20 @@ struct Statistics {
     std::atomic<std::uint64_t> chunk_bytes{0};            // 計画単位。64 KiB 整数倍へ正規化後
     std::atomic<std::uint64_t> transfer_bytes{0};         // 発行単位。デバイス上限で抑えた実効値
 
+    // 書き出し（F-25。Flusher が加算する）
+    std::atomic<std::uint64_t> flush_rounds{0};           // 成功した書き出しの回数
+    std::atomic<std::uint64_t> flush_rounds_started{0};   // 始めた書き出しの回数（書くものが無い・失敗したものを含む）
+    std::atomic<std::uint64_t> flush_throttles{0};        // write(2) の応答を保留した回数
+    std::atomic<std::uint64_t> flushed_ecc_blocks{0};     // 書き出した ECC ブロックの数
+    std::atomic<std::uint64_t> flushed_data_bytes{0};     // 書き出した実データのバイト数
+    // ゼロで埋めたバイト数の契機別の内訳
+    std::atomic<std::uint64_t> padding_flush_interval{0};
+    std::atomic<std::uint64_t> padding_dirty_limit{0};
+    std::atomic<std::uint64_t> padding_low_space{0};
+    std::atomic<std::uint64_t> padding_unmount{0};
+    std::atomic<std::uint64_t> fallocate_calls{0};
+    std::atomic<std::uint64_t> fallocate_bytes{0};
+
     StatisticsView snapshot() const;   // 一貫性のない瞬間値でよい
 };
 
@@ -279,6 +347,17 @@ struct StatisticsView {
     std::uint64_t metadata_extent_bytes = 0;
     std::uint64_t chunk_bytes = 0;
     std::uint64_t transfer_bytes = 0;
+    std::uint64_t flush_rounds = 0;
+    std::uint64_t flush_rounds_started = 0;
+    std::uint64_t flush_throttles = 0;
+    std::uint64_t flushed_ecc_blocks = 0;
+    std::uint64_t flushed_data_bytes = 0;
+    std::uint64_t padding_flush_interval = 0;
+    std::uint64_t padding_dirty_limit = 0;
+    std::uint64_t padding_low_space = 0;
+    std::uint64_t padding_unmount = 0;
+    std::uint64_t fallocate_calls = 0;
+    std::uint64_t fallocate_bytes = 0;
 };
 ```
 
@@ -304,8 +383,14 @@ struct StatisticsView {
 | `metadata_extent_bytes` | `public` | メタデータ読み込みKPIの分母。正規化後・隙間吸収前の合計。`MetadataPrefetcher::cache()`がツリー構築ごとに1回設定する |
 | `chunk_bytes` | `public` | 計画単位。64 KiB 整数倍へ正規化後 |
 | `transfer_bytes` | `public` | 発行単位。デバイス上限で抑えた実効値。KPIの分母として使う |
+| `flush_rounds` | `public` | 成功した書き出し（ラウンド）の回数（F-25。`Flusher`が加算） |
+| `flush_rounds_started` | `public` | 始めた書き出し（ラウンド）の回数。書くものが無かったラウンドと失敗したラウンドも数える（F-25。`Flusher::run()`が加算する） |
+| `flush_throttles` | `public` | `write(2)`の応答を保留した回数（F-25。ライトバックスロットリング） |
+| `flushed_ecc_blocks` / `flushed_data_bytes` | `public` | 書き出した ECC ブロックの数と、そのうち実データのバイト数（F-25） |
+| `padding_flush_interval` / `padding_dirty_limit` / `padding_low_space` / `padding_unmount` | `public` | ゼロで埋めたバイト数の、契機別の内訳（F-25）。`padding_low_space`は空きのための 2 つの契機の分。和がパディングで浪費したバイト数 |
+| `fallocate_calls` / `fallocate_bytes` | `public` | `fallocate(2)` の呼び出し回数と要求バイト数の和（F-31。`FileEditor::allocate`が数える） |
 
-`StatisticsView`（`snapshot()`の戻り値）は`Statistics`と同じ11フィールドを
+`StatisticsView`（`snapshot()`の戻り値）は`Statistics`と同じフィールドを
 `std::atomic`を外した値型で持つ。`Statistics`が`std::atomic`を持つためコピー
 できないのに対し、`StatisticsView`は表示・集計側が扱う値型である。
 
@@ -329,6 +414,8 @@ struct StatisticsView {
 - **KPI の分母は `chunk_bytes` ではなく `transfer_bytes`** (A-11)。
   分子が実際に発行したコマンド本数である以上、分母も発行の単位で揃える。
   `chunk_bytes` は隙間吸収の閾値が何だったかを後から確認するために残す
+- dirty の総量・最も古い dirty データの滞留時間・1 ファイルあたりの平均エクステント数・断片化により再利用できない空き・Metadata Partition の隙間の割合は、カウンタに持たない。
+  出すときに`DirtyLayer`・メタデータツリー・空き領域から求める（functional-design-fs.md「Flusher」の`log_statistics`）。どれも今の状態の値で、加算で求まらないためである
 - `bytes_used` / `bytes_read` の比は隙間吸収の効率を表す。
   不要領域ごと連結する判断 (F-19) が過剰でないことを実測で確認するために持つ
 
@@ -337,7 +424,7 @@ struct StatisticsView {
 
 ## kVersion
 
-**説明**: `blurayfs` と `blurayfs-dump` が `--version` で出す版の文字列（F-34）。
+**説明**: 各実行バイナリが `--version` で出す版の文字列（F-34）。
 
 **責務**: CMake の `project()` の `VERSION` を、コードから読める定数として持つ。
 
@@ -358,4 +445,249 @@ extern const std::string_view kVersion;
 
 **設計上の要点**:
 - 版の数字は `project()` の `VERSION` だけが持ち、コードに書かない。`src/CMakeLists.txt` が
-  `blurayfs_common` にコンパイル定義 `BLURAYFS_VERSION` で渡し、`version.cpp` だけがそれを読む
+  `rurifs_common` にコンパイル定義 `RURIFS_VERSION` で渡し、`version.cpp` だけがそれを読む
+
+---
+
+## checksum（`checksum.hpp`）
+
+**説明**: ホスト側ジャーナル（F-30）が使う 2 つの CRC。レコードの検査に CRC-32C、ディスクの照合に 64 ビットの CRC を使う（functional-design-journal.md）。
+
+**責務**: バイト列から CRC を計算する。
+
+**インターフェース**:
+```cpp
+class Crc32c {
+ public:
+  void add(std::span<const std::byte> data) noexcept;
+  [[nodiscard]] std::uint32_t value() const noexcept;
+
+ private:
+  std::uint32_t state_ = 0xFFFFFFFFU;
+};
+
+[[nodiscard]] std::uint32_t crc32c(std::span<const std::byte> data) noexcept;
+[[nodiscard]] std::uint64_t crc64(std::span<const std::byte> data) noexcept;
+```
+
+**非メンバ関数一覧**:
+
+| 関数 | アクセス | 引数の意味 | 戻り値の意味 | 失敗時 |
+|---|---|---|---|---|
+| `Crc32c::add` | `public` | `data`: 続きの範囲 | なし（`void`）。前に渡した範囲の後ろにつないで計算する | 失敗しない |
+| `Crc32c::value` | `public` | なし | それまでに渡した範囲をつないだものの`crc32c()`と同じ値 | 失敗しない |
+| `crc32c` | `public` | `data`: 計算する範囲 | 多項式 0x1EDC6F41、ビットを反転して計算し、初期値と最終 XOR が 0xFFFFFFFF の CRC。ASCII `123456789` で 0xE3069283 | 失敗しない |
+| `crc64` | `public` | `data`: 計算する範囲 | 多項式 0x42F0E1EBA9EA3693、反転せず、初期値と最終 XOR が 0 の CRC。ASCII `123456789` で 0x6C40DF5F0B497347 | 失敗しない |
+| `kCrc32cTable` / `kCrc64Table` | `-`（匿名名前空間） | - | 1 バイトごとの表（256 項目）。`constexpr` の関数でコンパイル時に作る | - |
+
+**フィールド一覧**:
+
+| フィールド | アクセス | 意味 |
+|---|---|---|
+| `Crc32c::state_` | `private` | 最終 XOR をする前の、途中の CRC |
+
+**依存関係**: なし
+
+**設計上の要点**:
+- 共通基盤に置くのは、ファイルシステムレイヤーのジャーナルと、`rurifs-dump` のジャーナルの読み出しの両方が使うためである
+- `Crc32c`は、つながっていないバイト列の CRC を、1 つにつなげずに求めるためにある（functional-design-fs.md「journal_format」）
+- 偶然の一致を避けることだけが目的で、改ざんを防ぐ強さは要らない
+
+---
+
+## mount_table（`mount_table.hpp`）
+
+**説明**: 今のマウントの一覧（`/proc/self/mountinfo`）を読む。`rurifs-umount`が、指定されたマウントを探すのに使う（F-37）。
+
+**責務**: 一覧の各行を、アンマウントに要る値にする。
+
+**インターフェース**:
+```cpp
+struct MountEntry {
+  std::string mountpoint;
+  std::string source;
+  std::optional<std::uint32_t> user_id;
+};
+
+[[nodiscard]] std::vector<MountEntry> parse_mount_table(std::istream& table);
+[[nodiscard]] std::vector<MountEntry> read_mount_table();
+[[nodiscard]] const MountEntry* mount_at(std::span<const MountEntry> mounts,
+                                         std::string_view mountpoint) noexcept;
+```
+
+**非メンバ関数一覧**:
+
+| 関数 | アクセス | 引数の意味 | 戻り値の意味 | 失敗時 |
+|---|---|---|---|---|
+| `parse_mount_table` | `public` | `table`: 一覧の内容 | 行の順のマウントの列 | 失敗しない（欄が足りない行は飛ばす） |
+| `read_mount_table` | `public` | なし | 自分のプロセスから見えるマウントの列 | 失敗しない（読めなければ空） |
+| `mount_at` | `public` | `mounts`: マウントの列。`mountpoint`: 絶対パス | そこにあるマウント。重なっていれば最も後の行（一番上のマウント）。無ければ`nullptr` | 失敗しない |
+| `entry_of` | `-`（匿名名前空間） | `line`: 1 行 | その行の`MountEntry` | 欄が足りないか、区切りの`-`が無ければ値なし |
+| `decoded_path` | `-`（匿名名前空間） | `text`: 一覧に書かれたパス | `\`と 8 進の 3 桁で書かれた文字（空白など）を元に戻したパス | 失敗しない（8 進でなければそのまま残す） |
+| `user_id_of` | `-`（匿名名前空間） | `options`: マウントのオプション（`,`区切り） | `user_id=`の値 | 無いか、数でなければ値なし |
+
+**フィールド一覧**:
+
+| フィールド | アクセス | 意味 |
+|---|---|---|
+| `MountEntry::mountpoint` | `public` | マウント先の絶対パス |
+| `MountEntry::source` | `public` | 取り付け元。rurifs のマウントでは`new_mount_source()`の名前。bind マウントは元のマウントと同じになる |
+| `MountEntry::user_id` | `public` | マウントしたユーザー。FUSE のマウントだけが持つ |
+| `kOctalDigits` / `kUserIdKey` | `-`（匿名名前空間） | 8 進で書かれた文字の桁数 3 と、`user_id=`の文字列 |
+
+**依存関係**: なし
+
+## unmount_report（`unmount_report.hpp`）
+
+**説明**: アンマウントの結果と、それを`rurifs`から`rurifs-umount`へ伝える文、マウントの取り付け元と接続口の名前（F-37）。
+
+**責務**: 2 つのプログラムが同じ名前と文を使うようにする。
+
+**インターフェース**:
+```cpp
+enum class UnmountOutcome : std::uint8_t {
+  kSucceeded,      // 記録がすべて終わった
+  kNotFlushed,     // 書き出しに失敗した
+  kMediumChanged,  // マウントの間にメディアが交換された
+  kSessionFailed,  // FUSE のセッションが失敗した
+};
+
+[[nodiscard]] std::string_view message_of(UnmountOutcome outcome) noexcept;
+[[nodiscard]] std::string new_mount_source();
+[[nodiscard]] std::string unmount_endpoint_name(std::string_view source);
+```
+
+**非メンバ関数一覧**:
+
+| 関数 | アクセス | 引数の意味 | 戻り値の意味 | 失敗時 |
+|---|---|---|---|---|
+| `message_of` | `public` | `outcome`: 結果 | 利用者に見せる英語の文。この文をそのまま送り、受ける側は成功の文と同じかで成否を分ける | 失敗しない（列挙に無い値は、失敗を表す文） |
+| `new_mount_source` | `public` | なし | `rurifs-<乱数>`。マウントごとに違う取り付け元の名前 | 失敗しない |
+| `unmount_endpoint_name` | `public` | `source`: 取り付け元 | `rurifs-unmount/<取り付け元>` | 失敗しない |
+
+**依存関係**: なし
+
+**設計上の要点**:
+- マウントを、デバイス番号ではなく取り付け元の名前で見分ける。デバイス番号は、マウントが外れるとすぐ次のマウントに使われる。前の rurifs が接続口を閉じる前に次のマウントが同じ番号になると、前の結果を次のマウントのものとして伝えてしまう
+
+## SocketCalls
+
+**説明**: 接続口に使う UNIX ソケットのシステムコールの抽象と、その実装。名前は抽象名前空間に付けるので、ファイルを作らず、プロセスが終わればどの終わり方でも消える。名前が見えるのは、同じネットワーク名前空間の中である。
+
+**責務**: ソケットの操作を、テストが失敗させられる形で提供する。
+
+**インターフェース**:
+```cpp
+struct PeerProcess {
+  int pid = 0;
+  std::uint32_t uid = 0;
+};
+
+class SocketCalls {
+ public:
+  SocketCalls() = default;
+  SocketCalls(const SocketCalls&) = delete;
+  SocketCalls& operator=(const SocketCalls&) = delete;
+  virtual ~SocketCalls() = default;
+
+  virtual int open_socket(bool is_blocking) = 0;
+  virtual int bind_name(int fd, const std::string& name) = 0;
+  virtual int listen_on(int fd) = 0;
+  virtual int accept_waiting(int fd) = 0;
+  virtual int connect_name(int fd, const std::string& name) = 0;
+  virtual int peer_of(int fd, PeerProcess* out) = 0;
+  virtual long send_text(int fd, std::string_view text) = 0;
+  virtual long receive_text(int fd, std::span<char> out) = 0;
+  virtual int close_fd(int fd) = 0;
+  virtual void wait_briefly() = 0;
+  [[nodiscard]] virtual int last_errno() const = 0;
+};
+
+class PosixSocketCalls final : public SocketCalls {
+ public:
+  int open_socket(bool is_blocking) override;
+  int bind_name(int fd, const std::string& name) override;
+  int listen_on(int fd) override;
+  int accept_waiting(int fd) override;
+  int connect_name(int fd, const std::string& name) override;
+  int peer_of(int fd, PeerProcess* out) override;
+  long send_text(int fd, std::string_view text) override;
+  long receive_text(int fd, std::span<char> out) override;
+  int close_fd(int fd) override;
+  void wait_briefly() override;
+  [[nodiscard]] int last_errno() const override;
+};
+```
+
+**メソッド一覧**（すべて`public`。失敗は負の値で返し、理由は`last_errno()`で得る）:
+
+| メソッド | 引数の意味 | 戻り値の意味 |
+|---|---|---|
+| `open_socket` | `is_blocking`: 受信などで待つか | ソケット。1 回で送った文を 1 回で受け取れる種類（`SOCK_SEQPACKET`）にし、`exec`したプログラムに受け継がせない |
+| `bind_name` | `fd`: ソケット。`name`: 抽象名前空間の名前 | 0。同じ名前が使われていれば`EADDRINUSE` |
+| `listen_on` | `fd`: 名前を付けたソケット | 0。相手が`peer_of()`で得るのは、これを呼んだプロセスである |
+| `accept_waiting` | `fd`: 待ち受けているソケット | 待っている接続 1 つ。無ければ待たずに失敗 |
+| `connect_name` | `fd`: ソケット。`name`: 名前 | 0。受け入れ（`accept`）を待たない。待ち受けている者がいなければ`ECONNREFUSED` |
+| `peer_of` | `fd`: つないだソケット。`out`: 書き込み先 | 0。受け入れの前でも分かる |
+| `send_text` | `fd`: 接続。`text`: 文 | 送ったバイト数。相手が閉じていても SIGPIPE を受けない |
+| `receive_text` | `fd`: 接続。`out`: 書き込み先 | 受けたバイト数。届くまで待つ。相手が送らずに閉じれば 0、受け入れられないまま相手が終われば失敗 |
+| `close_fd` | `fd`: 記述子 | 0 |
+| `wait_briefly` | なし | なし（`void`）。50 ミリ秒待つ。やり直しの間隔に使う |
+| `last_errno` | なし | 直前の呼び出しが立てた errno |
+| `abstract_address`（匿名名前空間） | `name`: 名前 | `sockaddr_un`とその長さ（`AbstractAddress`）。収まらない名前は切り詰める |
+
+**フィールド一覧**:
+
+| フィールド | アクセス | 意味 |
+|---|---|---|
+| `PeerProcess::pid` / `uid` | `public` | 相手のプロセスと、その実効ユーザー |
+| `AbstractAddress::address` / `length` | `public`（匿名名前空間の型） | アドレスと、名前までの長さ |
+| `kBriefWait` | `-`（匿名名前空間） | `wait_briefly()`の 50 ミリ秒 |
+
+**依存関係**: なし
+
+**設計上の要点**:
+- 共通基盤に置くのは、`rurifs`と`rurifs-umount`の両方が使い、フロントエンドは互いに依存しないためである
+
+## ScopedFd
+
+**説明**: 記述子を 1 つ持ち、壊すときに閉じる。
+
+**責務**: ソケットと pidfd の閉じ忘れを無くす。
+
+**インターフェース**:
+```cpp
+class ScopedFd {
+ public:
+  ScopedFd(SocketCalls& calls, int fd) noexcept;
+  ScopedFd(ScopedFd&& other) noexcept;
+  ScopedFd(const ScopedFd&) = delete;
+  ScopedFd& operator=(const ScopedFd&) = delete;
+  ScopedFd& operator=(ScopedFd&&) = delete;
+  ~ScopedFd();
+
+  [[nodiscard]] int get() const noexcept;
+
+ private:
+  SocketCalls* calls_;
+  int fd_;
+};
+```
+
+**メソッド一覧**:
+
+| メソッド | アクセス | 引数の意味 | 戻り値の意味 | 失敗時 |
+|---|---|---|---|---|
+| `ScopedFd()`（コンストラクタ） | `public` | `calls`: 閉じるのに使う。`fd`: 持つ記述子 | - | - |
+| `ScopedFd(ScopedFd&&)` | `public` | `other`: 移す元。移した後は何も持たない | - | - |
+| `~ScopedFd()` | `public` | なし | 持っていれば`close_fd()`する | - |
+| `get` | `public` | なし | 持っている記述子 | 失敗しない |
+
+**フィールド一覧**:
+
+| フィールド | アクセス | 意味 |
+|---|---|---|
+| `calls_` | `private` | 閉じるのに使う |
+| `fd_` | `private` | 持っている記述子。移した後は -1 |
+
+**依存関係**: `SocketCalls`

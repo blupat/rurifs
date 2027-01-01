@@ -1,12 +1,12 @@
-#include "blurayfs/common/file_mode.hpp"
+#include "rurifs/common/file_mode.hpp"
 
 #include <sys/stat.h>
 
 #include <cstdint>
 
-#include "blurayfs/common/types.hpp"
+#include "rurifs/common/types.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 std::uint32_t mapped_bit(std::uint32_t permissions, std::uint32_t udf_bit,
@@ -56,4 +56,18 @@ std::uint32_t inode_mode_of(FileKind kind, std::uint32_t permissions) noexcept {
   return mode;
 }
 
-}  // namespace blurayfs
+std::uint32_t udf_permissions_of(std::uint32_t mode) noexcept {
+  std::uint32_t permissions = kUdfPermissionOwnerChangeAttribute;
+  permissions |= mapped_bit(mode, S_IRUSR, kUdfPermissionOwnerRead);
+  permissions |= mapped_bit(mode, S_IWUSR, kUdfPermissionOwnerWrite | kUdfPermissionOwnerDelete);
+  permissions |= mapped_bit(mode, S_IXUSR, kUdfPermissionOwnerExecute);
+  permissions |= mapped_bit(mode, S_IRGRP, kUdfPermissionGroupRead);
+  permissions |= mapped_bit(mode, S_IWGRP, kUdfPermissionGroupWrite | kUdfPermissionGroupDelete);
+  permissions |= mapped_bit(mode, S_IXGRP, kUdfPermissionGroupExecute);
+  permissions |= mapped_bit(mode, S_IROTH, kUdfPermissionOtherRead);
+  permissions |= mapped_bit(mode, S_IWOTH, kUdfPermissionOtherWrite | kUdfPermissionOtherDelete);
+  permissions |= mapped_bit(mode, S_IXOTH, kUdfPermissionOtherExecute);
+  return permissions;
+}
+
+}  // namespace rurifs

@@ -8,20 +8,20 @@
 #include <string>
 #include <system_error>
 
-namespace blurayfs::e2e {
+namespace rurifs::e2e {
 
-void check_sanitizer_result(int exit_code) {
-  if (exit_code != 0) {
-    ADD_FAILURE() << "blurayfs daemon exited with code " << exit_code
+void check_sanitizer_result(int exit_code, int expected) {
+  if (exit_code != expected) {
+    ADD_FAILURE() << "rurifs daemon exited with code " << exit_code
                   << " (a sanitizer may have aborted it, or fusermount3 -u failed)";
   }
 
-  // `BLURAYFS_SANITIZER_LOG_PREFIX` (tests/e2e/CMakeLists.txt) は
+  // `RURIFS_SANITIZER_LOG_PREFIX` (tests/e2e/CMakeLists.txt) は
   // `MountedImage` (mounted_fixture.cpp) が子プロセスへ `ASAN_OPTIONS`/
   // `UBSAN_OPTIONS`/`TSAN_OPTIONS` の `log_path` として設定する接頭辞と同じ
   // 値。sanitizer無効ビルドでも常に定義されており、その場合は単に
   // マッチするファイルが見つからない。
-  const std::filesystem::path prefix_path(BLURAYFS_SANITIZER_LOG_PREFIX);
+  const std::filesystem::path prefix_path(RURIFS_SANITIZER_LOG_PREFIX);
   const std::filesystem::path directory = prefix_path.parent_path();
   const std::string filename_prefix = prefix_path.filename().string();
   std::error_code list_error;
@@ -50,4 +50,4 @@ void check_sanitizer_result(int exit_code) {
   }
 }
 
-}  // namespace blurayfs::e2e
+}  // namespace rurifs::e2e

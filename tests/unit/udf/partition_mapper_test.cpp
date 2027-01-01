@@ -1,4 +1,4 @@
-#include "blurayfs/udf/partition_mapper.hpp"
+#include "rurifs/udf/partition_mapper.hpp"
 
 #include <gtest/gtest.h>
 
@@ -13,16 +13,17 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/optical_device.hpp"
-#include "blurayfs/device/sense_data.hpp"
-#include "blurayfs/udf/allocation_descriptor_reader.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/device/optical_device.hpp"
+#include "rurifs/device/sense_data.hpp"
+#include "rurifs/udf/allocation_descriptor_reader.hpp"
+#include "rurifs/udf/reclaim_candidates.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
 #include "support/image/icb_builder.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 LogicalBlockAddress make_addr(std::uint32_t block, PartitionRef partition) {
@@ -742,5 +743,169 @@ TEST(PartitionMapperTest, ReturnsTheReadOnlyPartitionRecordedInTheMetadataPartit
   EXPECT_EQ(mapper.metadata_read_only_partition(), std::optional<PartitionRef>{kReadOnly});
 }
 
+// TU-34-37
+TEST(PartitionMapperTest, ResolvesTheRunsOfAFileInThePhysicalPartition) {
+  Harness harness(metadata_image(), partitions_with_metadata(true));
+  ASSERT_TRUE(harness.refreshed);
+
+  const Result<std::vector<MetadataPartition::PhysicalRun>> runs = harness.mapper.resolve_file_runs(
+      make_addr(kMetadataFileIcbLb, kPhysicalRef), *harness.prefetcher, *harness.adr,
+      harness.failures, "$metadata_file");
+
+  const std::vector<MetadataPartition::PhysicalRun>* resolved = runs.value_or_null();
+  ASSERT_NE(resolved, nullptr);
+  ASSERT_EQ(resolved->size(), 1U);
+  EXPECT_EQ(resolved->front().file_offset, 0U);
+  EXPECT_EQ(resolved->front().physical_start, physical_of(kMetadataDataLb));
+}
+
+// TU-34-38
+TEST(PartitionMapperTest, ReportsThatTheMetadataFileIsUsed) {
+  // Given
+  Harness harness(metadata_image(), partitions_with_metadata(true));
+  ASSERT_TRUE(harness.refreshed);
+  ASSERT_TRUE(harness.resolve());
+
+  // When / Then
+  EXPECT_FALSE(harness.mapper.is_using_mirror());
+}
+
+// TU-34-39
+TEST(PartitionMapperTest, ReportsThatTheMirrorFileIsUsed) {
+  // Given
+  Harness harness(metadata_image(true), partitions_with_metadata(true));
+  ASSERT_TRUE(harness.refreshed);
+  ASSERT_TRUE(harness.resolve());
+
+  // When / Then
+  EXPECT_TRUE(harness.mapper.is_using_mirror());
+}
+
+// TU-34-40
+TEST(PartitionMapperTest, SplitsARangeAcrossTheRunsOfTheMetadataFile) {
+  // Given
+  constexpr std::uint32_t kSecondRunLb = 20;
+  std::vector<std::byte> image = metadata_image();
+  std::vector<std::byte> runs = image::encode_short_ad(3 * kLogicalBlockSize, 0, kMetadataDataLb);
+  const std::vector<std::byte> second =
+      image::encode_short_ad(3 * kLogicalBlockSize, 0, kSecondRunLb);
+  runs.insert(runs.end(), second.begin(), second.end());
+  place(image, kMetadataFileIcbLb,
+        image::build_file_entry({.tag_location = kMetadataFileIcbLb,
+                                 .file_type = 5,
+                                 .icb_flags = 0,
+                                 .information_length = std::uint64_t{6} * kLogicalBlockSize,
+                                 .allocation_descriptors = runs}));
+  Harness harness(std::move(image), partitions_with_metadata(false));
+  ASSERT_TRUE(harness.refreshed);
+  ASSERT_TRUE(harness.resolve());
+
+  // When
+  const Result<std::vector<PhysicalExtent>> result =
+      harness.mapper.physical_extents(make_addr(1, kMetadataRef), 5);
+
+  // Then
+  const std::vector<PhysicalExtent>* extents = result.value_or_null();
+  ASSERT_NE(extents, nullptr);
+  ASSERT_EQ(extents->size(), 2U);
+  EXPECT_EQ(extents->front().start_lba, physical_of(kMetadataDataLb + 1));
+  EXPECT_EQ(extents->front().block_count, 2U);
+  EXPECT_EQ(extents->back().start_lba, physical_of(kSecondRunLb));
+  EXPECT_EQ(extents->back().block_count, 3U);
+}
+
+// TU-34-41
+TEST(PartitionMapperTest, ReturnsOneExtentForARangeInAPhysicalPartition) {
+  // Given
+  const PartitionMapper mapper(std::vector<PartitionEntry>{physical_entry(0, 1000, 500)});
+
+  // When
+  const Result<std::vector<PhysicalExtent>> result = mapper.physical_extents(make_addr(10, 0), 40);
+
+  // Then
+  const std::vector<PhysicalExtent>* extents = result.value_or_null();
+  ASSERT_NE(extents, nullptr);
+  ASSERT_EQ(extents->size(), 1U);
+  EXPECT_EQ(extents->front().start_lba, 1010U);
+  EXPECT_EQ(extents->front().block_count, 40U);
+}
+
+// TU-34-42
+TEST(PartitionMapperTest, FailsForARangeThatEndsBeyondThePartition) {
+  // Given
+  const PartitionMapper mapper(std::vector<PartitionEntry>{physical_entry(0, 1000, 500)});
+
+  // When
+  const Result<std::vector<PhysicalExtent>> result = mapper.physical_extents(make_addr(499, 0), 2);
+
+  // Then
+  const Error* error = result.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kCorruptExtentList);
+}
+
+// TU-34-43
+TEST(PartitionMapperTest, MarksABlockTranslatedInTheMetadataPartition) {
+  // Given
+  Harness harness(metadata_image(), partitions_with_metadata(true));
+  ASSERT_TRUE(harness.refreshed);
+  ASSERT_TRUE(harness.resolve());
+  ReferenceFilter filter(BlockCandidates{.physical = {}, .metadata = {{0, 3}}}, kPhysicalRef,
+                         kMetadataRef);
+  harness.mapper.set_reference_filter(&filter);
+
+  // When
+  const Result<Lba> physical = harness.mapper.to_physical(make_addr(1, kMetadataRef));
+
+  // Then
+  ASSERT_NE(physical.value_or_null(), nullptr);
+  EXPECT_EQ(filter.unreferenced(), (BlockCandidates{.physical = {}, .metadata = {{0, 1}, {2, 1}}}));
+}
+
+// TU-34-44
+TEST(PartitionMapperTest, MarksABlockTranslatedInAPhysicalPartition) {
+  // Given
+  PartitionMapper mapper(std::vector<PartitionEntry>{physical_entry(0, 1000, 500)});
+  ReferenceFilter filter(BlockCandidates{.physical = {{10, 3}}, .metadata = {}}, 0, 1);
+  mapper.set_reference_filter(&filter);
+
+  // When
+  const Result<Lba> physical = mapper.resolve_physical(make_addr(10, 0));
+
+  // Then
+  ASSERT_NE(physical.value_or_null(), nullptr);
+  EXPECT_EQ(filter.unreferenced(), (BlockCandidates{.physical = {{11, 2}}, .metadata = {}}));
+}
+
+// TU-34-45
+TEST(PartitionMapperTest, MarksAReferencedRange) {
+  // Given
+  PartitionMapper mapper(std::vector<PartitionEntry>{physical_entry(0, 1000, 500)});
+  ReferenceFilter filter(BlockCandidates{.physical = {{10, 5}}, .metadata = {}}, 0, 1);
+  mapper.set_reference_filter(&filter);
+
+  // When
+  mapper.mark_referenced(make_addr(10, 0), 3);
+
+  // Then
+  EXPECT_EQ(filter.unreferenced(), (BlockCandidates{.physical = {{13, 2}}, .metadata = {}}));
+}
+
+// TU-34-46
+TEST(PartitionMapperTest, MarksNothingAfterTheFilterIsRemoved) {
+  // Given
+  PartitionMapper mapper(std::vector<PartitionEntry>{physical_entry(0, 1000, 500)});
+  ReferenceFilter filter(BlockCandidates{.physical = {{10, 3}}, .metadata = {}}, 0, 1);
+  mapper.set_reference_filter(&filter);
+
+  // When
+  mapper.set_reference_filter(nullptr);
+  const Result<Lba> physical = mapper.resolve_physical(make_addr(10, 0));
+
+  // Then
+  ASSERT_NE(physical.value_or_null(), nullptr);
+  EXPECT_EQ(filter.unreferenced(), (BlockCandidates{.physical = {{10, 3}}, .metadata = {}}));
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

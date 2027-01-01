@@ -1,10 +1,10 @@
-#include "blurayfs/fs/read_ahead.hpp"
+#include "rurifs/fs/read_ahead.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <mutex>
 
-namespace blurayfs {
+namespace rurifs {
 
 bool ReadAhead::follows(std::uint64_t offset) const noexcept {
   if (!seen_) {
@@ -41,4 +41,4 @@ ReadAheadRange ReadAhead::on_read(std::uint64_t offset, std::uint64_t length) {
   return ReadAheadRange{.offset = start, .length = next};
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -1,4 +1,4 @@
-#include "blurayfs/udf/extended_attribute.hpp"
+#include "rurifs/udf/extended_attribute.hpp"
 
 #include <algorithm>
 #include <array>
@@ -8,9 +8,9 @@
 #include <string>
 #include <utility>
 
-#include "blurayfs/udf/byte_reader.hpp"
+#include "rurifs/udf/byte_reader.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 namespace {
 
@@ -282,4 +282,4 @@ Result<std::optional<Timestamp>> creation_time_of(const RawExtendedAttribute& at
   return std::optional<Timestamp>{stamp};
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

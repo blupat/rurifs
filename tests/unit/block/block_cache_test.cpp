@@ -1,4 +1,4 @@
-#include "blurayfs/block/block_cache.hpp"
+#include "rurifs/block/block_cache.hpp"
 
 #include <gtest/gtest.h>
 
@@ -11,12 +11,12 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/device/sense_data.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::uint64_t kTotalBlocks = 256;
@@ -825,5 +825,38 @@ TEST(BlockCacheTest, ReportsWhetherTheMediumWasChanged) {
   EXPECT_FALSE(unchanged.cache.medium_changed());
 }
 
+// TU-46-29
+TEST(BlockCacheTest, ReadsAForgottenBlockFromTheDeviceAgain) {
+  // Given
+  Harness harness;
+  {
+    const Result<BlockCache::BlockReadResult> first = harness.cache.read_block(0, nullptr);
+    ASSERT_NE(first.value_or_null(), nullptr);
+  }
+  const std::size_t resident = harness.cache.statistics().resident_bytes;
+
+  // When
+  harness.cache.forget(0, 1);
+  const std::size_t after_forget = harness.cache.statistics().resident_bytes;
+  const Result<BlockCache::BlockReadResult> again = harness.cache.read_block(0, nullptr);
+
+  // Then
+  ASSERT_NE(again.value_or_null(), nullptr);
+  EXPECT_EQ(harness.cache.statistics().misses, 2U);
+  EXPECT_EQ(after_forget, resident - kEccBlockSize);
+}
+
+// TU-46-30
+TEST(BlockCacheTest, IgnoresAForgottenBlockThatIsNotCached) {
+  // Given
+  Harness harness;
+
+  // When
+  harness.cache.forget(3, 2);
+
+  // Then
+  EXPECT_EQ(harness.cache.statistics().resident_bytes, 0U);
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

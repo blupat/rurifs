@@ -8,10 +8,15 @@ sudo usermod -aG cdrom ${USER}
 # Install base tools
 sudo apt-get update
 sudo apt-get install -y wget gnupg ripgrep poppler-utils cmake ninja-build gdb \
-  valgrind build-essential software-properties-common libgtest-dev
+  valgrind build-essential software-properties-common libgtest-dev gitleaks
 
-# Install FUSE3, fio and lsscsi for testing
-sudo apt-get install -y libfuse3-dev fuse3 fio lsscsi
+# gdb と一緒に入る libdebuginfod-common は、ログインのたびに DEBUGINFOD_URLS へ
+# debuginfod.ubuntu.com を入れる。llvm-symbolizer（sanitizer が自動で起動する）は
+# これに従って確認なしで外部へ問い合わせるので、URL のファイルを消して止める。
+sudo rm -f /etc/debuginfod/elfutils.urls
+
+# Install FUSE3, attr, fio and lsscsi for testing
+sudo apt-get install -y libfuse3-dev fuse3 attr fio lsscsi
 
 # Add LLVM 20 repository
 wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
@@ -34,6 +39,9 @@ sudo update-alternatives --install /usr/bin/clang   clang   /usr/bin/clang-20   
 sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-20 100
 sudo update-alternatives --install /usr/bin/clang-format clang-format /usr/bin/clang-format-20 100
 sudo update-alternatives --install /usr/bin/clang-tidy   clang-tidy   /usr/bin/clang-tidy-20   100
+sudo update-alternatives --install /usr/bin/llvm-cov      llvm-cov      /usr/bin/llvm-cov-20      100
+sudo update-alternatives --install /usr/bin/llvm-profdata llvm-profdata /usr/bin/llvm-profdata-20 100
+sudo update-alternatives --install /usr/bin/clang-query   clang-query   /usr/bin/clang-query-20   100
 
 # Install Python tools via venv
 sudo apt-get install -y python3-venv

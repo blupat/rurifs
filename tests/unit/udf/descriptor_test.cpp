@@ -1,4 +1,4 @@
-#include "blurayfs/udf/descriptor.hpp"
+#include "rurifs/udf/descriptor.hpp"
 
 #include <gtest/gtest.h>
 
@@ -10,13 +10,13 @@
 #include <string_view>
 #include <vector>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/types.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/types.hpp"
 #include "support/image/image_builder.hpp"
 #include "support/image/udf_crc.hpp"
 #include "support/image/udf_unicode.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::size_t kTagSize = 16;
@@ -400,12 +400,12 @@ TEST(DescriptorFactoryTest, ParsesPrimaryVolumeDescriptorFields) {
   ASSERT_NE(descriptor, nullptr);
   EXPECT_EQ(descriptor->volume_descriptor_sequence_number, 1U);
   EXPECT_EQ(descriptor->primary_volume_descriptor_number, 0U);
-  EXPECT_EQ(descriptor->volume_identifier, "BLURAYFS TEST");
+  EXPECT_EQ(descriptor->volume_identifier, "RURIFS TEST");
   EXPECT_EQ(descriptor->volume_sequence_number, 1);
   EXPECT_EQ(descriptor->maximum_volume_sequence_number, 1);
   EXPECT_EQ(descriptor->volume_set_identifier.size(), 128U);
-  EXPECT_EQ(descriptor->application_id.identifier_string(), "*blurayfs test");
-  EXPECT_EQ(descriptor->implementation_id.identifier_string(), "*blurayfs test");
+  EXPECT_EQ(descriptor->application_id.identifier_string(), "*rurifs test");
+  EXPECT_EQ(descriptor->implementation_id.identifier_string(), "*rurifs test");
   EXPECT_EQ(descriptor->recording_time.year, 2026);
   EXPECT_EQ(descriptor->recording_time.month, 8);
   EXPECT_EQ(descriptor->recording_time.day, 15);
@@ -458,7 +458,7 @@ TEST(DescriptorFactoryTest, ParsesImplementationUseVolumeDescriptorFields) {
   ASSERT_NE(descriptor, nullptr);
   EXPECT_EQ(descriptor->volume_descriptor_sequence_number, 2U);
   EXPECT_EQ(descriptor->implementation_id.identifier_string(), "*UDF LV Info");
-  EXPECT_EQ(descriptor->logical_volume_identifier, "BLURAYFS LOGICAL VOLUME");
+  EXPECT_EQ(descriptor->logical_volume_identifier, "RURIFS LOGICAL VOLUME");
 }
 
 // TU-16-15
@@ -478,7 +478,7 @@ TEST(DescriptorFactoryTest, ParsesPartitionDescriptorFields) {
   EXPECT_EQ(descriptor->access_type, 1U);
   EXPECT_EQ(descriptor->starting_location, image::kPartitionStartLba);
   EXPECT_EQ(descriptor->length, image::kDefaultTotalBlocks - image::kPartitionStartLba);
-  EXPECT_EQ(descriptor->implementation_id.identifier_string(), "*blurayfs test");
+  EXPECT_EQ(descriptor->implementation_id.identifier_string(), "*rurifs test");
 }
 
 // TU-16-16
@@ -492,7 +492,7 @@ TEST(DescriptorFactoryTest, ParsesLogicalVolumeDescriptorFields) {
   const auto* descriptor = as<LogicalVolumeDescriptor>(parsed);
   ASSERT_NE(descriptor, nullptr);
   EXPECT_EQ(descriptor->volume_descriptor_sequence_number, 4U);
-  EXPECT_EQ(descriptor->logical_volume_identifier, "BLURAYFS LOGICAL VOLUME");
+  EXPECT_EQ(descriptor->logical_volume_identifier, "RURIFS LOGICAL VOLUME");
   EXPECT_EQ(descriptor->logical_block_size, image::kLogicalBlockSize);
   EXPECT_EQ(descriptor->domain_id.identifier_string(), "*OSTA UDF Compliant");
   EXPECT_EQ(descriptor->file_set_location.logical_block_number, 0U);
@@ -549,15 +549,17 @@ TEST(DescriptorFactoryTest, ParsesLogicalVolumeIntegrityDescriptorFields) {
   ASSERT_NE(descriptor, nullptr);
   EXPECT_EQ(descriptor->tag_identifier(), LogicalVolumeIntegrityDescriptor::kTagId);
   EXPECT_EQ(descriptor->integrity_type, LogicalVolumeIntegrityDescriptor::kIntegrityTypeClose);
-  EXPECT_EQ(descriptor->next_unique_id, 1U);
-  EXPECT_EQ(descriptor->number_of_partitions, 1U);
+  EXPECT_EQ(descriptor->next_unique_id, image::kDefaultNextUniqueId);
+  EXPECT_EQ(descriptor->number_of_partitions, 2U);
   EXPECT_EQ(descriptor->length_of_implementation_use, 46U);
-  ASSERT_EQ(descriptor->free_space_table.size(), 1U);
+  ASSERT_EQ(descriptor->free_space_table.size(), 2U);
   EXPECT_EQ(descriptor->free_space_table[0], 0U);
-  ASSERT_EQ(descriptor->size_table.size(), 1U);
+  EXPECT_EQ(descriptor->free_space_table[1], 0U);
+  ASSERT_EQ(descriptor->size_table.size(), 2U);
   EXPECT_EQ(descriptor->size_table[0], image::kDefaultTotalBlocks - image::kPartitionStartLba);
+  EXPECT_EQ(descriptor->size_table[1], 0U);
   EXPECT_TRUE(descriptor->has_implementation_use);
-  EXPECT_EQ(descriptor->implementation_id.identifier_string(), "*blurayfs test");
+  EXPECT_EQ(descriptor->implementation_id.identifier_string(), "*rurifs test");
   EXPECT_EQ(descriptor->file_count, 0U);
   EXPECT_EQ(descriptor->directory_count, 1U);
   EXPECT_EQ(descriptor->minimum_read_revision, 0x250);
@@ -983,8 +985,8 @@ TEST(DescriptorFactoryTest, ParsesFileSetDescriptorFields) {
   write_timestamp(builder, 16, 2026);
   builder.le32(40, 7);  // File Set Number
   builder.le32(44, 1);  // File Set Descriptor Number
-  builder.raw(112, image::encode_dstring("BLURAYFS LOGICAL VOLUME", 128));
-  builder.raw(304, image::encode_dstring("BLURAYFS FILE SET", 32));
+  builder.raw(112, image::encode_dstring("RURIFS LOGICAL VOLUME", 128));
+  builder.raw(304, image::encode_dstring("RURIFS FILE SET", 32));
   write_long_ad(builder, 400, 32, 0);  // Root Directory ICB
   builder.entity_id(416, "*OSTA UDF Compliant");
   write_long_ad(builder, 464, 0, 1);  // System Stream Directory ICB
@@ -998,8 +1000,8 @@ TEST(DescriptorFactoryTest, ParsesFileSetDescriptorFields) {
   EXPECT_EQ(descriptor->recording_time.year, 2026);
   EXPECT_EQ(descriptor->file_set_number, 7U);
   EXPECT_EQ(descriptor->file_set_descriptor_number, 1U);
-  EXPECT_EQ(descriptor->logical_volume_identifier, "BLURAYFS LOGICAL VOLUME");
-  EXPECT_EQ(descriptor->file_set_identifier, "BLURAYFS FILE SET");
+  EXPECT_EQ(descriptor->logical_volume_identifier, "RURIFS LOGICAL VOLUME");
+  EXPECT_EQ(descriptor->file_set_identifier, "RURIFS FILE SET");
   EXPECT_EQ(descriptor->root_directory_icb.logical_block_number, 32U);
   EXPECT_EQ(descriptor->domain_id.identifier_string(), "*OSTA UDF Compliant");
   EXPECT_EQ(descriptor->system_stream_directory_icb.partition_reference_number, 1U);
@@ -1319,7 +1321,7 @@ TEST(DescriptorFactoryTest, ParsesPartitionIntegrityEntryFields) {
   write_icb_tag(builder, 16, 0, 0);
   write_timestamp(builder, 36, 2026);
   builder.u8(48, PartitionIntegrityEntry::kIntegrityTypeClean);
-  builder.entity_id(224, "*blurayfs test");
+  builder.entity_id(224, "*rurifs test");
   const std::vector<std::byte> raw = builder.build();
 
   const Result<std::unique_ptr<Descriptor>> result = DescriptorFactory::parse(raw, kTestLba);
@@ -1328,7 +1330,7 @@ TEST(DescriptorFactoryTest, ParsesPartitionIntegrityEntryFields) {
   const auto* descriptor = as<PartitionIntegrityEntry>(parsed);
   ASSERT_NE(descriptor, nullptr);
   EXPECT_EQ(descriptor->integrity_type, PartitionIntegrityEntry::kIntegrityTypeClean);
-  EXPECT_EQ(descriptor->implementation_id.identifier_string(), "*blurayfs test");
+  EXPECT_EQ(descriptor->implementation_id.identifier_string(), "*rurifs test");
   EXPECT_EQ(descriptor->recording_time.year, 2026);
 }
 
@@ -1639,5 +1641,94 @@ TEST(DescriptorFactoryTest, NewDescriptorTypesDispatchToTheVisitor) {
   EXPECT_EQ(visitor.extended_file_entry, 1);
 }
 
+// TU-16-90
+TEST(DescriptorFactoryTest, ReadsThePartitionContentsUse) {
+  // Given
+  const std::vector<std::byte> contents_use(128, std::byte{0x5A});
+  const std::vector<std::byte> raw =
+      DescriptorBuilder{PartitionDescriptor::kTagId, kTestLba, 512}.raw(56, contents_use).build();
+
+  // When
+  const Result<std::unique_ptr<Descriptor>> result = DescriptorFactory::parse(raw, kTestLba);
+
+  // Then
+  const auto* descriptor = as<PartitionDescriptor>(result.value_or_null());
+  ASSERT_NE(descriptor, nullptr);
+  EXPECT_EQ(descriptor->partition_contents_use[0], 0x5AU);
+  EXPECT_EQ(descriptor->partition_contents_use[127], 0x5AU);
+}
+
+// TU-16-93
+TEST(DescriptorFactoryTest, ReadsTheUnallocatedSpaceLengthsOfThePartitionHeader) {
+  // Given
+  const std::vector<std::byte> raw = DescriptorBuilder{PartitionDescriptor::kTagId, kTestLba, 512}
+                                         .le32(56, 2048)
+                                         .le32(64, 4096)
+                                         .build();
+
+  // When
+  const Result<std::unique_ptr<Descriptor>> result = DescriptorFactory::parse(raw, kTestLba);
+
+  // Then
+  const auto* descriptor = as<PartitionDescriptor>(result.value_or_null());
+  ASSERT_NE(descriptor, nullptr);
+  EXPECT_EQ(descriptor->unallocated_space_table_length, 2048U);
+  EXPECT_EQ(descriptor->unallocated_space_bitmap_length, 4096U);
+}
+
+// TU-16-94
+TEST(DescriptorFactoryTest, ReadsTheUnallocatedSpaceBitmapPositionOfThePartitionHeader) {
+  // Given
+  constexpr std::uint32_t kPosition = 7;
+  const std::vector<std::byte> raw = DescriptorBuilder{PartitionDescriptor::kTagId, kTestLba, 512}
+                                         .le32(64, 4096)
+                                         .le32(68, kPosition)
+                                         .build();
+
+  // When
+  const Result<std::unique_ptr<Descriptor>> result = DescriptorFactory::parse(raw, kTestLba);
+
+  // Then
+  const auto* descriptor = as<PartitionDescriptor>(result.value_or_null());
+  ASSERT_NE(descriptor, nullptr);
+  EXPECT_EQ(descriptor->unallocated_space_bitmap_position, kPosition);
+}
+
+// TU-16-91
+TEST(DescriptorFactoryTest, ReadsTheLvInfoImplementationIdentifier) {
+  // Given
+  const std::vector<std::byte> identifier(23, std::byte{0x41});
+  const std::vector<std::byte> raw =
+      DescriptorBuilder{ImplementationUseVolumeDescriptor::kTagId, kTestLba, 512}
+          .raw(353, identifier)
+          .build();
+
+  // When
+  const Result<std::unique_ptr<Descriptor>> result = DescriptorFactory::parse(raw, kTestLba);
+
+  // Then
+  const auto* descriptor = as<ImplementationUseVolumeDescriptor>(result.value_or_null());
+  ASSERT_NE(descriptor, nullptr);
+  EXPECT_EQ(descriptor->lv_info_implementation_id.identifier[0], 'A');
+  EXPECT_EQ(descriptor->lv_info_implementation_id.identifier[22], 'A');
+}
+
+// TU-16-92
+TEST(DescriptorFactoryTest, ReadsTheUniqueIdOfAFileIdentifierDescriptorIcb) {
+  // Given
+  const std::vector<std::byte> raw =
+      DescriptorBuilder{FileIdentifierDescriptor::kTagId, kTestLba, 40}
+          .le32(32, 0x12345678)
+          .build();
+
+  // When
+  const Result<std::unique_ptr<Descriptor>> result = DescriptorFactory::parse(raw, kTestLba);
+
+  // Then
+  const auto* descriptor = as<FileIdentifierDescriptor>(result.value_or_null());
+  ASSERT_NE(descriptor, nullptr);
+  EXPECT_EQ(descriptor->icb_unique_id, 0x12345678U);
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

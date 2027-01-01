@@ -1,18 +1,18 @@
-#ifndef BLURAYFS_TESTS_SUPPORT_FIXTURE_RECORDED_RANGE_FIXTURE_HPP
-#define BLURAYFS_TESTS_SUPPORT_FIXTURE_RECORDED_RANGE_FIXTURE_HPP
+#ifndef RURIFS_TESTS_SUPPORT_FIXTURE_RECORDED_RANGE_FIXTURE_HPP
+#define RURIFS_TESTS_SUPPORT_FIXTURE_RECORDED_RANGE_FIXTURE_HPP
 
 #include <cstddef>
 #include <vector>
 
-#include "blurayfs/block/recorded_range_map.hpp"
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/device/device_io_lock.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/media_info.hpp"
+#include "rurifs/block/recorded_range_map.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/device/device_io_lock.hpp"
+#include "rurifs/device/media_info.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
 
-namespace blurayfs::test {
+namespace rurifs::test {
 
 // 記録済み範囲の終わりが `recorded_end` の地図を作る。全域が記録済みの媒体として作り、
 // 総ブロック数を終わりにするため、装置へのコマンドは発行しない。
@@ -39,6 +39,6 @@ class RecordedRangeFixture {
   RecordedRangeMap range_;
 };
 
-}  // namespace blurayfs::test
+}  // namespace rurifs::test
 
-#endif  // BLURAYFS_TESTS_SUPPORT_FIXTURE_RECORDED_RANGE_FIXTURE_HPP
+#endif  // RURIFS_TESTS_SUPPORT_FIXTURE_RECORDED_RANGE_FIXTURE_HPP

@@ -1,10 +1,10 @@
-#include "blurayfs/fs/unrecorded_check.hpp"
+#include "rurifs/fs/unrecorded_check.hpp"
 
 #include <algorithm>
 #include <source_location>
 #include <variant>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 struct Walk {
@@ -104,8 +104,8 @@ void report_files_referencing_unrecorded(Logger& logger, const UnrecordedFiles& 
   if (found.count > found.first_paths.size()) {
     logger.log(LogLevel::kWarn, location,
                "  ... " + std::to_string(found.count - found.first_paths.size()) +
-                   " more (truncated; see blurayfs-dump --section=tree)");
+                   " more (truncated; see rurifs-dump --section=tree)");
   }
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

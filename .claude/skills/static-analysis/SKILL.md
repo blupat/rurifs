@@ -38,8 +38,8 @@ Bash('.claude/skills/static-analysis/scripts/run_clang_tidy.sh build-tidy-2')
 
 | 環境変数 | 既定値 | 用途 |
 |---------|-------|------|
-| `TIDY_CXX_COMPILER` | `clang++-20` | C++ コンパイラ |
-| `TIDY_CXX_BINARY` | `clang-tidy-20` | C++ 用の clang-tidy |
+| `TIDY_CXX_COMPILER` | `clang++` | C++ コンパイラ |
+| `TIDY_CXX_BINARY` | `clang-tidy` | C++ 用の clang-tidy |
 | `TIDY_C_COMPILER` | 未設定 | **設定したときだけ** C 側も解析する |
 | `TIDY_C_BINARY` | `TIDY_CXX_BINARY` と同じ | C 用の clang-tidy |
 | `TIDY_BUILD_TYPE` | `Debug` | `CMAKE_BUILD_TYPE` |
@@ -48,7 +48,7 @@ C を含むプロジェクトでは `TIDY_C_COMPILER` を設定する。設定�
 `CMAKE_C_COMPILER` と `CMAKE_C_CLANG_TIDY` の両方が渡り、C の翻訳単位も解析される。
 
 ```
-Bash('TIDY_C_COMPILER=clang-20 .claude/skills/static-analysis/scripts/run_clang_tidy.sh')
+Bash('TIDY_C_COMPILER=clang .claude/skills/static-analysis/scripts/run_clang_tidy.sh')
 ```
 
 `project()` に `C` を含まないプロジェクトへ `CMAKE_C_COMPILER` を渡すと

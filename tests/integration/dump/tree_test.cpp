@@ -8,13 +8,13 @@
 #include <string_view>
 #include <vector>
 
-#include "blurayfs/dump/dump_cli.hpp"
-#include "blurayfs/dump/reporter.hpp"
 #include "integration/dump/dump_fixture.hpp"
+#include "rurifs/dump/dump_cli.hpp"
+#include "rurifs/dump/reporter.hpp"
 #include "support/image/icb_builder.hpp"
 #include "support/image/image_builder.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 using test::contains;
@@ -89,11 +89,11 @@ TEST(DumpTreeIntegrationTest, PrintsTheDirectoryTreeOfAnImageAsJson) {
   EXPECT_TRUE(contains(outcome.out, R"("file_set":{"location":{"partition":1,"block":0})"));
   EXPECT_TRUE(contains(outcome.out, R"("tree":{"name":"/","ino":1,"kind":"directory")"));
   EXPECT_TRUE(contains(outcome.out, R"("name":")" + std::string(image::kSubDirectoryName) +
-                                        R"(","ino":4294967302,"kind":"directory")"));
+                                        R"(","ino":22,"kind":"directory")"));
   EXPECT_TRUE(contains(outcome.out, R"("name":")" + std::string(image::kRegularFileName) +
-                                        R"(","ino":4294967301,"kind":"regular","size":5)"));
+                                        R"(","ino":21,"kind":"regular","size":5)"));
   EXPECT_TRUE(contains(outcome.out, R"("name":")" + std::string(image::kExternalFileName) +
-                                        R"(","ino":4294967304,"kind":"regular","size":)" +
+                                        R"(","ino":24,"kind":"regular","size":)" +
                                         std::to_string(image::kExternalFileContent.size())));
   EXPECT_TRUE(contains(outcome.out, R"("extent_count":1)"));
   // immediate allocation のファイルはエクステントを持たない。
@@ -214,4 +214,4 @@ TEST(DumpTreeIntegrationTest, ReadsTheMetadataFileInBulkOnlyWhenWalkingTheTree) 
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

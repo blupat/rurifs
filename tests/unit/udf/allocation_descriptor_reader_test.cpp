@@ -1,4 +1,4 @@
-#include "blurayfs/udf/allocation_descriptor_reader.hpp"
+#include "rurifs/udf/allocation_descriptor_reader.hpp"
 
 #include <gtest/gtest.h>
 
@@ -7,16 +7,17 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/sense_data.hpp"
-#include "blurayfs/udf/partition_mapper.hpp"
-#include "blurayfs/udf/volume_probe.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/device/sense_data.hpp"
+#include "rurifs/udf/partition_mapper.hpp"
+#include "rurifs/udf/reclaim_candidates.hpp"
+#include "rurifs/udf/volume_probe.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
 #include "support/image/icb_builder.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::uint64_t kTotalBlocks = 64;
@@ -570,5 +571,161 @@ TEST(AllocationDescriptorReaderTest, LogsAnUnknownPathWhenTheTruncatedChainHasNo
   EXPECT_FALSE(failures.entries()[0].path.has_value());
 }
 
+// TU-35-22
+TEST(AllocationDescriptorReaderTest, DoesNotRecordAFileTailAfterTheBody) {
+  // Given
+  Harness harness(blank_image());
+  ASSERT_TRUE(harness.refreshed);
+  std::vector<std::byte> ads = image::encode_short_ad(6, 0, 0);
+  const std::vector<std::byte> tail = image::encode_short_ad(1024U * 1024U, 1, 1);
+  ads.insert(ads.end(), tail.begin(), tail.end());
+  ParseFailureLog failures(16);
+
+  // When
+  const AllocationDescriptorReader::Resolved resolved =
+      harness.adr->resolve(short_ad_icb(ads, 6), failures, "/tail");
+
+  // Then
+  EXPECT_FALSE(resolved.truncated);
+  EXPECT_TRUE(failures.empty());
+}
+
+// TU-35-23
+TEST(AllocationDescriptorReaderTest, AcceptsAPartialLastBodyExtentBeforeTheFileTail) {
+  // Given
+  Harness harness(blank_image());
+  ASSERT_TRUE(harness.refreshed);
+  std::vector<std::byte> ads = image::encode_short_ad(2048, 0, 0);
+  for (const std::vector<std::byte>& next :
+       {image::encode_short_ad(100, 0, 1), image::encode_short_ad(2048, 1, 2)}) {
+    ads.insert(ads.end(), next.begin(), next.end());
+  }
+  ParseFailureLog failures(16);
+
+  // When
+  const AllocationDescriptorReader::Resolved resolved =
+      harness.adr->resolve(short_ad_icb(ads, 2148), failures, "/partial");
+
+  // Then
+  EXPECT_FALSE(resolved.truncated);
+  EXPECT_TRUE(failures.empty());
+}
+
+// TU-35-24
+TEST(AllocationDescriptorReaderTest, AcceptsAnEmptyFileWithOnlyAFileTail) {
+  // Given
+  Harness harness(blank_image());
+  ASSERT_TRUE(harness.refreshed);
+  const std::vector<std::byte> ads = image::encode_short_ad(1024U * 1024U, 1, 0);
+  ParseFailureLog failures(16);
+
+  // When
+  const AllocationDescriptorReader::Resolved resolved =
+      harness.adr->resolve(short_ad_icb(ads, 0), failures, "/empty");
+
+  // Then
+  EXPECT_FALSE(resolved.truncated);
+  EXPECT_TRUE(failures.empty());
+}
+
+// TU-35-25
+TEST(AllocationDescriptorReaderTest, RecordsARecordedExtentAfterTheInformationLength) {
+  // Given
+  Harness harness(blank_image());
+  ASSERT_TRUE(harness.refreshed);
+  std::vector<std::byte> ads = image::encode_short_ad(2048, 0, 0);
+  const std::vector<std::byte> recorded = image::encode_short_ad(2048, 0, 1);
+  ads.insert(ads.end(), recorded.begin(), recorded.end());
+  ParseFailureLog failures(16);
+
+  // When
+  const AllocationDescriptorReader::Resolved resolved =
+      harness.adr->resolve(short_ad_icb(ads, 2048), failures, "/recorded");
+
+  // Then
+  EXPECT_FALSE(resolved.truncated);
+  ASSERT_EQ(failures.total(), 1U);
+  EXPECT_EQ(failures.entries()[0].action, FailureAction::kContinued);
+}
+
+// TU-35-26
+TEST(AllocationDescriptorReaderTest, AlignsTheFileTailAfterThePartialLastBodyExtent) {
+  // Given
+  Harness harness(blank_image());
+  ASSERT_TRUE(harness.refreshed);
+  std::vector<std::byte> ads = image::encode_short_ad(6, 0, 0);
+  const std::vector<std::byte> tail = image::encode_short_ad(1024U * 1024U, 1, 1);
+  ads.insert(ads.end(), tail.begin(), tail.end());
+  ParseFailureLog failures(16);
+
+  // When
+  const AllocationDescriptorReader::Resolved resolved =
+      harness.adr->resolve(short_ad_icb(ads, 6), failures, "/aligned");
+
+  // Then
+  ASSERT_EQ(resolved.extents.size(), 2U);
+  EXPECT_EQ(resolved.extents[0].length, 2048U);
+  EXPECT_EQ(resolved.extents[1].file_offset, 2048U);
+  EXPECT_EQ(resolved.covered_length, 2048U + (1024U * 1024U));
+}
+
+// TU-35-27
+TEST(AllocationDescriptorReaderTest, IgnoresAZeroLengthExtentAfterTheBody) {
+  // Given
+  Harness harness(blank_image());
+  ASSERT_TRUE(harness.refreshed);
+  std::vector<std::byte> ads = image::encode_short_ad(2048, 0, 0);
+  const std::vector<std::byte> empty = image::encode_short_ad(0, 0, 0);
+  ads.insert(ads.end(), empty.begin(), empty.end());
+  ParseFailureLog failures(16);
+
+  // When
+  const AllocationDescriptorReader::Resolved resolved =
+      harness.adr->resolve(short_ad_icb(ads, 2048), failures, "/zero");
+
+  // Then
+  EXPECT_FALSE(resolved.truncated);
+  EXPECT_TRUE(failures.empty());
+}
+
+// TU-35-28
+TEST(AllocationDescriptorReaderTest, MarksRecordedAndUnrecordedExtents) {
+  // Given
+  Harness harness(blank_image());
+  ASSERT_TRUE(harness.refreshed);
+  std::vector<std::byte> ads = image::encode_short_ad(4096, 0, 10);
+  const std::vector<std::byte> tail = image::encode_short_ad(100, 1, 20);
+  ads.insert(ads.end(), tail.begin(), tail.end());
+  ReferenceFilter filter(BlockCandidates{.physical = {{10, 5}, {20, 5}}, .metadata = {}},
+                         kPartitionRef, kPartitionRef + 1);
+  harness.partitions.set_reference_filter(&filter);
+  ParseFailureLog failures(16);
+
+  // When
+  static_cast<void>(harness.adr->resolve(short_ad_icb(ads, 4196), failures, "/marked"));
+
+  // Then
+  EXPECT_EQ(filter.unreferenced(),
+            (BlockCandidates{.physical = {{12, 3}, {21, 4}}, .metadata = {}}));
+}
+
+// TU-35-29
+TEST(AllocationDescriptorReaderTest, DoesNotMarkAnUnallocatedExtent) {
+  // Given
+  Harness harness(blank_image());
+  ASSERT_TRUE(harness.refreshed);
+  const std::vector<std::byte> ads = image::encode_short_ad(4096, 2, 10);
+  ReferenceFilter filter(BlockCandidates{.physical = {{10, 5}}, .metadata = {}}, kPartitionRef,
+                         kPartitionRef + 1);
+  harness.partitions.set_reference_filter(&filter);
+  ParseFailureLog failures(16);
+
+  // When
+  static_cast<void>(harness.adr->resolve(short_ad_icb(ads, 4096), failures, "/hole"));
+
+  // Then
+  EXPECT_EQ(filter.unreferenced(), (BlockCandidates{.physical = {{10, 5}}, .metadata = {}}));
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

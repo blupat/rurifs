@@ -32,7 +32,6 @@ ALLOWLIST_PATH = ".github/publication-check-allow.txt"
 # ディレクトリそのものへの言及（`unversioned/` の後に記号・空白・行末が続く）は規則に反しない。
 UNVERSIONED_REF = re.compile(r"unversioned/[A-Za-z0-9._{-]")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
-ALLOWED_EMAIL = re.compile(r"(?:noreply@anthropic\.com|[A-Za-z0-9._+-]+@users\.noreply\.github\.com)", re.IGNORECASE)
 HOME_PATH = re.compile(r"(?:/home|/Users)/[A-Za-z0-9_][A-Za-z0-9._-]*/")
 
 # Git がバイナリと判定するのと同じ基準（先頭 8000 バイトに NUL を含む）を使う。
@@ -51,6 +50,11 @@ class Violation:
 class Checker:
     def __init__(self, allowlist: list[tuple[str, str]]) -> None:
         self.allowlist = allowlist
+        self.allowed_emails = [
+            re.compile(re.escape(value).replace(r"\*", "[A-Za-z0-9._+-]+"), re.IGNORECASE)
+            for key, value in allowlist if key == "email"
+        ]
+        self.allowed_homes = {f"/home/{value}/" for key, value in allowlist if key == "home-user"}
         self.violations: list[Violation] = []
 
     def add(self, v: Violation) -> None:
@@ -59,6 +63,9 @@ class Checker:
                 if check == v.check and fnmatch.fnmatchcase(v.path, pattern):
                     return
         self.violations.append(v)
+
+    def is_allowed_email(self, email: str) -> bool:
+        return any(pattern.fullmatch(email) for pattern in self.allowed_emails)
 
 
 def git(*args: str, binary: bool = False) -> str | bytes:
@@ -92,10 +99,11 @@ def scan_text(checker: Checker, text: str, location: str, path: str | None) -> N
     for lineno, line in enumerate(text.splitlines(), start=1):
         loc = f"{location}:{lineno}" if path is None else location
         for m in EMAIL.finditer(line):
-            if not ALLOWED_EMAIL.fullmatch(m.group(0)):
+            if not checker.is_allowed_email(m.group(0)):
                 checker.add(Violation("personal-info", loc, f"メールアドレス `{m.group(0)}` を含む", path, lineno))
         for m in HOME_PATH.finditer(line):
-            checker.add(Violation("personal-info", loc, f"ホームディレクトリの絶対パス `{m.group(0)}` を含む", path, lineno))
+            if m.group(0) not in checker.allowed_homes:
+                checker.add(Violation("personal-info", loc, f"ホームディレクトリの絶対パス `{m.group(0)}` を含む", path, lineno))
         if path is not None and path.startswith(DESIGN_DOC_DIRS) and UNVERSIONED_REF.search(line):
             checker.add(Violation("unversioned", loc, "unversioned/ 配下へのパス・リンクを含む", path, lineno))
 
@@ -126,7 +134,7 @@ def check_commits(checker: Checker, commit_range: str) -> None:
         author, committer, message = git("show", "-s", "--format=%ae%x00%ce%x00%B", sha).split("\0", 2)
         short = sha[:12]
         for role, email in (("作者", author), ("コミッター", committer)):
-            if not ALLOWED_EMAIL.fullmatch(email.strip()):
+            if not checker.is_allowed_email(email.strip()):
                 checker.add(Violation("personal-info", f"commit {short}", f"{role}のメールアドレス `{email.strip()}` が公開用（noreply）ではない"))
         scan_text(checker, message, f"commit {short} のメッセージ", None)
 

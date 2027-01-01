@@ -18,7 +18,7 @@
 #include "support/image/icb_builder.hpp"
 #include "support/image/image_builder.hpp"
 
-namespace blurayfs::e2e {
+namespace rurifs::e2e {
 namespace {
 
 std::filesystem::path test_image() {
@@ -80,7 +80,7 @@ TEST_F(MountAndReadTest, CopiesTheRegularFile) {
   const std::filesystem::path source =
       mounted_->mountpoint() / std::string{image::kRegularFileName};
   const std::filesystem::path destination =
-      std::filesystem::temp_directory_path() / "blurayfs-e2e-copy.txt";
+      std::filesystem::temp_directory_path() / "rurifs-e2e-copy.txt";
   std::filesystem::copy_file(source, destination,
                              std::filesystem::copy_options::overwrite_existing);
   EXPECT_EQ(read_whole_file(destination), std::string{image::kRegularFileContent});
@@ -102,7 +102,7 @@ TEST_F(MountAndReadTest, FindsAllEntriesRecursively) {
 TEST_F(MountAndReadTest, MatchesTheExpectedSha256) {
   const std::filesystem::path file = mounted_->mountpoint() / std::string{image::kRegularFileName};
   const std::filesystem::path reference =
-      std::filesystem::temp_directory_path() / "blurayfs-e2e-reference.txt";
+      std::filesystem::temp_directory_path() / "rurifs-e2e-reference.txt";
   {
     std::ofstream out(reference, std::ios::binary | std::ios::trunc);
     out << image::kRegularFileContent;
@@ -186,4 +186,4 @@ TEST_F(MountAndReadTest, ReadsAFileStoredOutsideTheIcb) {
 }
 
 }  // namespace
-}  // namespace blurayfs::e2e
+}  // namespace rurifs::e2e

@@ -1,4 +1,4 @@
-#include "blurayfs/device/device_io_lock.hpp"
+#include "rurifs/device/device_io_lock.hpp"
 
 #include <gtest/gtest.h>
 
@@ -12,13 +12,13 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/media_info.hpp"
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/device/media_info.hpp"
+#include "rurifs/device/sense_data.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::size_t kBlock = kLogicalBlockSize;
@@ -282,12 +282,13 @@ TEST(DeviceIoLockTest, BudgetIsResetAfterASuccessfulCommand) {
   DeviceSession session = harness.lock.begin_session("read");
   std::vector<std::byte> out(kBlock);
 
-  // 既定の再実行上限は 4。上限ぎりぎりまで使ってから成功させる。
+  // 上限ぎりぎりまで使ってから成功させる。
+  constexpr std::uint32_t kLimit = DeviceIoLock::Config{}.unit_attention_retry_limit;
   harness.device.add_injection_rule(
       InjectionRule{.opcode = kOpcodeRead10,
                     .lba = std::nullopt,
                     .skip_count = 0,
-                    .fire_count = 4,
+                    .fire_count = kLimit,
                     .sense = make_sense(kSenseKeyUnitAttention, 0x28)});
   ASSERT_TRUE(session.read10(0, 1, out).has_value());
 
@@ -296,7 +297,7 @@ TEST(DeviceIoLockTest, BudgetIsResetAfterASuccessfulCommand) {
       InjectionRule{.opcode = kOpcodeRead10,
                     .lba = std::nullopt,
                     .skip_count = 0,
-                    .fire_count = 4,
+                    .fire_count = kLimit,
                     .sense = make_sense(kSenseKeyUnitAttention, 0x28)});
   EXPECT_TRUE(session.read10(0, 1, out).has_value());
 }
@@ -1003,8 +1004,8 @@ TEST(DeviceIoLockTest, RepeatedResetWhilePreventedExhaustsTheBudget) {
   const Error* error = result.error_if_failed();
   ASSERT_NE(error, nullptr);
   EXPECT_EQ(error->code, ErrorCode::kUnitAttentionExhausted);
-  EXPECT_EQ(count_opcode(harness.device.cdbs, kOpcodeRead10), 5U);
-  EXPECT_EQ(count_opcode(harness.device.cdbs, kOpcodePreventAllowMediumRemoval), 4U);
+  EXPECT_EQ(count_opcode(harness.device.cdbs, kOpcodeRead10), 9U);
+  EXPECT_EQ(count_opcode(harness.device.cdbs, kOpcodePreventAllowMediumRemoval), 8U);
 }
 
 // TU-10-57
@@ -1102,5 +1103,861 @@ TEST(DeviceIoLockTest, EjectMediumReportsAFailedCommand) {
   EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
 }
 
+// 発行された CDB と、転送の向き・デバイスへ渡したデータを覚える。
+class PayloadRecordingDevice final : public OpticalDevice {
+ public:
+  Result<CommandOutcome> execute(std::span<const std::byte> cdb, DataBuffer& data,
+                                 std::chrono::milliseconds /*timeout*/) override {
+    last_cdb.assign(cdb.begin(), cdb.end());
+    last_direction = data.direction;
+    last_payload.assign(data.buffer.begin(), data.buffer.end());
+    return CommandOutcome{.status = kScsiStatusGood, .sense = std::nullopt, .transferred = 0};
+  }
+
+  [[nodiscard]] DeviceCapabilities capabilities() const override {
+    return DeviceCapabilities{.max_transfer_blocks = 128};
+  }
+
+  std::vector<std::byte> last_cdb;
+  DataBuffer::Direction last_direction = DataBuffer::Direction::kNone;
+  std::vector<std::byte> last_payload;
+};
+
+ImageOpticalDevice::Config bd_re_config() {
+  ImageOpticalDevice::Config config;
+  config.media.current_profile = kProfileBdRe;
+  return config;
+}
+
+ImageOpticalDevice::Config bd_r_config() {
+  ImageOpticalDevice::Config config;
+  config.media.current_profile = kProfileBdRSequential;
+  config.media.tracks = {TrackProfile{.session = 1,
+                                      .start = 0,
+                                      .size = 64,
+                                      .next_writable_address = 0,
+                                      .last_recorded_address = 0,
+                                      .next_writable_valid = true,
+                                      .last_recorded_valid = false,
+                                      .free_blocks = 64}};
+  config.media.unrecorded_start = 0;
+  return config;
+}
+
+// TU-10-63
+TEST(DeviceIoLockTest, Write12IssuesTheWriteCommandWithTheData) {
+  // Given
+  PayloadRecordingDevice device;
+  Statistics statistics;
+  Logger logger;
+  DeviceIoLock lock(device, statistics, logger);
+  DeviceSession session = lock.begin_session("write");
+  std::vector<std::byte> data(2 * kBlock);
+  data[0] = std::byte{0x5A};
+  data[kBlock] = std::byte{0xA5};
+
+  // When
+  const Result<void> written = session.write12(10, data);
+
+  // Then
+  ASSERT_EQ(written.error_if_failed(), nullptr);
+  ASSERT_EQ(device.last_cdb.size(), kWrite12CdbSize);
+  EXPECT_EQ(device.last_cdb[0], std::byte{kOpcodeWrite12});
+  EXPECT_EQ(scsi_be32(device.last_cdb, 2), 10U);
+  EXPECT_EQ(scsi_be32(device.last_cdb, 6), 2U);
+  EXPECT_EQ(device.last_cdb[10], std::byte{0x00});
+  EXPECT_EQ(device.last_direction, DataBuffer::Direction::kToDevice);
+  EXPECT_EQ(device.last_payload, data);
+}
+
+// TU-10-64
+TEST(DeviceIoLockTest, Write12RejectsDataThatIsNotWholeBlocks) {
+  // Given
+  Harness harness(make_image(4), bd_re_config());
+  DeviceSession session = harness.lock.begin_session("write");
+  const std::vector<std::byte> data(kBlock + 1);
+
+  // When
+  const Result<void> written = session.write12(0, data);
+
+  // Then
+  const Error* error = written.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+  EXPECT_EQ(harness.statistics.commands_issued.load(), 0U);
+}
+
+// TU-10-65
+TEST(DeviceIoLockTest, Write12RejectsTransfersBeyondTheBackendLimit) {
+  // Given
+  ImageOpticalDevice::Config config = bd_re_config();
+  config.max_transfer_blocks = 1;
+  Harness harness(make_image(4), config);
+  DeviceSession session = harness.lock.begin_session("write");
+  const std::vector<std::byte> data(2 * kBlock);
+
+  // When
+  const Result<void> written = session.write12(0, data);
+
+  // Then
+  const Error* error = written.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+  EXPECT_EQ(harness.statistics.commands_issued.load(), 0U);
+}
+
+// TU-10-66
+TEST(DeviceIoLockTest, Write12CountsTheIssuedCommand) {
+  // Given
+  Harness harness(make_image(4), bd_re_config());
+  DeviceSession session = harness.lock.begin_session("write");
+  const std::vector<std::byte> data(kBlock);
+
+  // When
+  const Result<void> written = session.write12(0, data);
+
+  // Then
+  ASSERT_EQ(written.error_if_failed(), nullptr);
+  EXPECT_EQ(harness.statistics.commands_issued.load(), 1U);
+}
+
+// TU-10-67
+TEST(DeviceIoLockTest, Write12ReportsAnInjectedMediumError) {
+  // Given
+  Harness harness(make_image(4), bd_re_config());
+  harness.device.add_injection_rule(fail_every(kOpcodeWrite12));
+  DeviceSession session = harness.lock.begin_session("write");
+  const std::vector<std::byte> data(kBlock);
+
+  // When
+  const Result<void> written = session.write12(0, data);
+
+  // Then
+  const Error* error = written.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+  ASSERT_TRUE(error->sense.has_value());
+  EXPECT_EQ(error->sense->sense_key, kSenseKeyMediumError);
+}
+
+// TU-10-68
+TEST(DeviceIoLockTest, SynchronizeCacheIssuesTheWholeCacheCommandWithoutImmed) {
+  // Given
+  PayloadRecordingDevice device;
+  Statistics statistics;
+  Logger logger;
+  DeviceIoLock lock(device, statistics, logger);
+  DeviceSession session = lock.begin_session("sync");
+
+  // When
+  const Result<void> synchronized = session.synchronize_cache();
+
+  // Then
+  ASSERT_EQ(synchronized.error_if_failed(), nullptr);
+  ASSERT_EQ(device.last_cdb.size(), kSynchronizeCacheCdbSize);
+  EXPECT_EQ(device.last_cdb[0], std::byte{kOpcodeSynchronizeCache});
+  EXPECT_EQ(device.last_cdb[1], std::byte{0x00});
+  EXPECT_EQ(scsi_be32(device.last_cdb, 2), 0U);
+  EXPECT_EQ(scsi_be16(device.last_cdb, 7), 0U);
+  EXPECT_EQ(device.last_direction, DataBuffer::Direction::kNone);
+}
+
+// TU-10-69
+TEST(DeviceIoLockTest, SynchronizeCacheReportsAnInjectedError) {
+  // Given
+  Harness harness(make_image(4), bd_re_config());
+  harness.device.add_injection_rule(fail_every(kOpcodeSynchronizeCache));
+  DeviceSession session = harness.lock.begin_session("sync");
+
+  // When
+  const Result<void> synchronized = session.synchronize_cache();
+
+  // Then
+  const Error* error = synchronized.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+}
+
+// TU-10-70
+TEST(DeviceIoLockTest, ReadTrackInformationReportsTheLraAfterSynchronizeCache) {
+  // Given
+  Harness harness(make_image(64), bd_r_config());
+  DeviceSession session = harness.lock.begin_session("write");
+  const std::vector<std::byte> data(kBlock, std::byte{0x11});
+  const Result<void> written = session.write12(0, data);
+  ASSERT_EQ(written.error_if_failed(), nullptr);
+  const Result<void> synchronized = session.synchronize_cache();
+  ASSERT_EQ(synchronized.error_if_failed(), nullptr);
+
+  // When
+  Result<TrackInformation> track = session.read_track_information(1);
+
+  // Then
+  const TrackInformation* info = track.value_or_null();
+  ASSERT_NE(info, nullptr);
+  EXPECT_TRUE(info->last_recorded_valid);
+  EXPECT_EQ(info->last_recorded_address, 31U);
+}
+
+// 受けた CDB を書き留め、決めた応答を転送先へ写す。
+class ReplyingDevice final : public OpticalDevice {
+ public:
+  explicit ReplyingDevice(std::vector<std::byte> reply) : reply_(std::move(reply)) {}
+
+  Result<CommandOutcome> execute(std::span<const std::byte> cdb, DataBuffer& data,
+                                 std::chrono::milliseconds /*timeout*/) override {
+    last_cdb.assign(cdb.begin(), cdb.end());
+    const std::size_t length = std::min(reply_.size(), data.buffer.size());
+    std::copy_n(reply_.begin(), length, data.buffer.begin());
+    return CommandOutcome{.status = kScsiStatusGood, .sense = std::nullopt, .transferred = length};
+  }
+
+  [[nodiscard]] DeviceCapabilities capabilities() const override {
+    return DeviceCapabilities{.max_transfer_blocks = 128};
+  }
+
+  std::vector<std::byte> last_cdb;
+
+ private:
+  std::vector<std::byte> reply_;
+};
+
+std::vector<std::byte> fixed_sense(std::byte response_code, std::byte sense_key_specific) {
+  std::vector<std::byte> sense(kRequestSenseDataSize, std::byte{0});
+  sense[0] = response_code;
+  sense[2] = std::byte{kSenseKeyNotReady};
+  sense[12] = std::byte{kAscLogicalUnitNotReady};
+  sense[13] = std::byte{kAscqFormatInProgress};
+  sense[15] = sense_key_specific;
+  sense[16] = std::byte{0x40};
+  return sense;
+}
+
+std::vector<std::byte> format_capacities_reply(std::byte descriptor_type) {
+  std::vector<std::byte> reply(kFormatCapacitiesResponseSize, std::byte{0});
+  reply[3] = std::byte{8};
+  reply[8] = descriptor_type;
+  return reply;
+}
+
+// TU-10-71
+TEST(DeviceIoLockTest, FormatUnitSendsAFullFormatWithImmed) {
+  // Given
+  PayloadRecordingDevice device;
+  Statistics statistics;
+  Logger logger;
+  DeviceIoLock lock(device, statistics, logger);
+  DeviceSession session = lock.begin_session("format");
+
+  // When
+  const Result<void> formatted = session.format_unit();
+
+  // Then
+  ASSERT_EQ(formatted.error_if_failed(), nullptr);
+  const std::vector<std::byte> expected_cdb{std::byte{0x04}, std::byte{0x11}, std::byte{0},
+                                            std::byte{0},    std::byte{0},    std::byte{0}};
+  EXPECT_EQ(device.last_cdb, expected_cdb);
+  EXPECT_EQ(device.last_direction, DataBuffer::Direction::kToDevice);
+  ASSERT_EQ(device.last_payload.size(), kFormatParameterListSize);
+  EXPECT_EQ(device.last_payload[1], std::byte{0x02});
+  EXPECT_EQ(scsi_be16(device.last_payload, 2), 8U);
+  EXPECT_EQ(scsi_be32(device.last_payload, 4), 0U);
+  EXPECT_EQ(device.last_payload[8], std::byte{0x00});
+}
+
+// TU-10-72
+TEST(DeviceIoLockTest, RequestSenseReturnsTheSenseAndProgress) {
+  // Given
+  ReplyingDevice device(fixed_sense(std::byte{0x70}, std::byte{0x80}));
+  Statistics statistics;
+  Logger logger;
+  DeviceIoLock lock(device, statistics, logger);
+  DeviceSession session = lock.begin_session("format");
+
+  // When
+  const Result<DriveSense> result = session.request_sense();
+
+  // Then
+  const DriveSense* sense = result.value_or_null();
+  ASSERT_NE(sense, nullptr);
+  const std::vector<std::byte> expected_cdb{std::byte{0x03}, std::byte{0},  std::byte{0},
+                                            std::byte{0},    std::byte{18}, std::byte{0}};
+  EXPECT_EQ(device.last_cdb, expected_cdb);
+  EXPECT_TRUE(is_format_in_progress(sense->sense));
+  EXPECT_EQ(sense->progress, std::optional<std::uint16_t>{0x4000});
+}
+
+// TU-10-73
+TEST(DeviceIoLockTest, RequestSenseRejectsSenseThatIsNotFixedFormat) {
+  // Given
+  ReplyingDevice device(fixed_sense(std::byte{0x72}, std::byte{0x80}));
+  Statistics statistics;
+  Logger logger;
+  DeviceIoLock lock(device, statistics, logger);
+  DeviceSession session = lock.begin_session("format");
+
+  // When
+  const Result<DriveSense> result = session.request_sense();
+
+  // Then
+  const Error* error = result.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+}
+
+// TU-10-74
+TEST(DeviceIoLockTest, ReadFormatCapacitiesReturnsTheDescriptorType) {
+  // Given
+  ReplyingDevice device(format_capacities_reply(std::byte{0x01}));
+  Statistics statistics;
+  Logger logger;
+  DeviceIoLock lock(device, statistics, logger);
+  DeviceSession session = lock.begin_session("format");
+
+  // When
+  const Result<FormatCapacity> result = session.read_format_capacities();
+
+  // Then
+  const FormatCapacity* capacity = result.value_or_null();
+  ASSERT_NE(capacity, nullptr);
+  EXPECT_EQ(device.last_cdb[0], std::byte{kOpcodeReadFormatCapacities});
+  EXPECT_EQ(capacity->type, CapacityDescriptorType::kUnformatted);
+}
+
+// TU-10-75
+TEST(DeviceIoLockTest, ReadFormatCapacitiesRejectsAReservedDescriptorType) {
+  // Given
+  ReplyingDevice device(format_capacities_reply(std::byte{0x00}));
+  Statistics statistics;
+  Logger logger;
+  DeviceIoLock lock(device, statistics, logger);
+  DeviceSession session = lock.begin_session("format");
+
+  // When
+  const Result<FormatCapacity> result = session.read_format_capacities();
+
+  // Then
+  const Error* error = result.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+}
+
+// TU-10-76
+TEST(DeviceIoLockTest, FormatUnitReturnsTheCommandFailure) {
+  Harness harness(make_image(4), bd_re_config());
+  harness.device.add_injection_rule(fail_every(kOpcodeFormatUnit));
+  DeviceSession session = harness.lock.begin_session("format");
+
+  const Result<void> result = session.format_unit();
+
+  const Error* error = result.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+}
+
+// TU-10-77
+TEST(DeviceIoLockTest, RequestSenseReturnsTheCommandFailure) {
+  Harness harness(make_image(4), bd_re_config());
+  harness.device.add_injection_rule(fail_every(kOpcodeRequestSense));
+  DeviceSession session = harness.lock.begin_session("format");
+
+  const Result<DriveSense> result = session.request_sense();
+
+  const Error* error = result.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+}
+
+// TU-10-78
+TEST(DeviceIoLockTest, ReadFormatCapacitiesReturnsTheCommandFailure) {
+  Harness harness(make_image(4), bd_re_config());
+  harness.device.add_injection_rule(fail_every(kOpcodeReadFormatCapacities));
+  DeviceSession session = harness.lock.begin_session("format");
+
+  const Result<FormatCapacity> result = session.read_format_capacities();
+
+  const Error* error = result.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+}
+
+// TU-10-79
+TEST(DeviceIoLockTest, FormatsAnUnformattedVirtualBdReWhileReportingProgress) {
+  // Given
+  ImageOpticalDevice::Config config = bd_re_config();
+  config.media.disc_status = 0;
+  Harness harness(make_image(4), config);
+  DeviceSession session = harness.lock.begin_session("format");
+  const Result<void> started = session.format_unit();
+  ASSERT_EQ(started.error_if_failed(), nullptr);
+
+  // When
+  int progress_reports = 0;
+  for (int poll = 0; poll < 10; ++poll) {
+    const Result<DriveSense> polled = session.request_sense();
+    const DriveSense* sense = polled.value_or_null();
+    ASSERT_NE(sense, nullptr);
+    if (!is_format_in_progress(sense->sense)) {
+      break;
+    }
+    EXPECT_TRUE(sense->progress.has_value());
+    ++progress_reports;
+  }
+  const Result<FormatCapacity> capacity = session.read_format_capacities();
+
+  // Then
+  EXPECT_GT(progress_reports, 0);
+  ASSERT_NE(capacity.value_or_null(), nullptr);
+  EXPECT_EQ(capacity.value_or_null()->type, CapacityDescriptorType::kFormatted);
+}
+
+// TU-10-80
+TEST(DeviceIoLockTest, ReserveTrackSendsTheLbaForm) {
+  // Given
+  PayloadRecordingDevice device;
+  Statistics statistics;
+  Logger logger;
+  DeviceIoLock lock(device, statistics, logger);
+  DeviceSession session = lock.begin_session("format");
+
+  // When
+  const Result<void> reserved = session.reserve_track(0x00012345);
+
+  // Then
+  ASSERT_EQ(reserved.error_if_failed(), nullptr);
+  ASSERT_EQ(device.last_cdb.size(), kReserveTrackCdbSize);
+  EXPECT_EQ(device.last_cdb[0], std::byte{0x53});
+  EXPECT_EQ(device.last_cdb[1], std::byte{0x01});
+  EXPECT_EQ(scsi_be32(device.last_cdb, 2), 0x00012345U);
+}
+
+// TU-10-81
+TEST(DeviceIoLockTest, ReserveTrackReturnsTheCommandFailure) {
+  // Given
+  Harness harness(make_image(4), bd_re_config());
+  harness.device.add_injection_rule(fail_every(kOpcodeReserveTrack));
+  DeviceSession session = harness.lock.begin_session("format");
+
+  // When
+  const Result<void> result = session.reserve_track(32);
+
+  // Then
+  const Error* error = result.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+}
+
+// TU-10-82
+TEST(DeviceIoLockTest, ReadsFromTheMediumWithForceUnitAccess) {
+  // Given
+  RecordingDevice device;
+  Statistics statistics;
+  Logger logger;
+  DeviceIoLock lock(device, statistics, logger);
+  DeviceSession session = lock.begin_session("commit");
+  std::vector<std::byte> out(kLogicalBlockSize);
+
+  // When
+  const Result<std::size_t> read = session.read10_from_medium(0, 1, out);
+
+  // Then
+  ASSERT_NE(read.value_or_null(), nullptr);
+  ASSERT_EQ(device.last_cdb.size(), kRead10CdbSize);
+  EXPECT_EQ(device.last_cdb[0], std::byte{kOpcodeRead10});
+  EXPECT_EQ(device.last_cdb[1], std::byte{0x08});
+}
+
+// TU-10-83
+TEST(DeviceIoLockTest, ReadsWithoutForceUnitAccess) {
+  // Given
+  RecordingDevice device;
+  Statistics statistics;
+  Logger logger;
+  DeviceIoLock lock(device, statistics, logger);
+  DeviceSession session = lock.begin_session("read");
+  std::vector<std::byte> out(kLogicalBlockSize);
+
+  // When
+  const Result<std::size_t> read = session.read10(0, 1, out);
+
+  // Then
+  ASSERT_NE(read.value_or_null(), nullptr);
+  ASSERT_EQ(device.last_cdb.size(), kRead10CdbSize);
+  EXPECT_EQ(device.last_cdb[0], std::byte{kOpcodeRead10});
+  EXPECT_EQ(device.last_cdb[1], std::byte{0x00});
+}
+
+// TU-10-84
+TEST(DeviceIoLockTest, Write12StreamingSetsTheStreamingBit) {
+  // Given
+  PayloadRecordingDevice device;
+  Statistics statistics;
+  Logger logger;
+  DeviceIoLock lock(device, statistics, logger);
+  DeviceSession session = lock.begin_session("write");
+  std::vector<std::byte> data(2 * kBlock);
+  data[0] = std::byte{0x5A};
+  data[kBlock] = std::byte{0xA5};
+
+  // When
+  const Result<void> written = session.write12_streaming(10, data);
+
+  // Then
+  ASSERT_EQ(written.error_if_failed(), nullptr);
+  ASSERT_EQ(device.last_cdb.size(), kWrite12CdbSize);
+  EXPECT_EQ(device.last_cdb[0], std::byte{kOpcodeWrite12});
+  EXPECT_EQ(device.last_cdb[1], std::byte{0x00});
+  EXPECT_EQ(scsi_be32(device.last_cdb, 2), 10U);
+  EXPECT_EQ(scsi_be32(device.last_cdb, 6), 2U);
+  EXPECT_EQ(device.last_cdb[10], std::byte{0x80});
+  EXPECT_EQ(device.last_payload, data);
+}
+
+// TU-10-85
+TEST(DeviceIoLockTest, CanStreamWriteReadsTheRealTimeStreamingFeature) {
+  // Given
+  ImageOpticalDevice::Config config = bd_re_config();
+  config.media.real_time_streaming = RealTimeStreaming{};
+  Harness harness(make_image(4), config);
+  DeviceSession session = harness.lock.begin_session("features");
+
+  // When
+  const Result<bool> streams = session.can_stream_write();
+
+  // Then
+  ASSERT_NE(streams.value_or_null(), nullptr);
+  EXPECT_TRUE(*streams.value_or_null());
+}
+
+// TU-10-86
+TEST(DeviceIoLockTest, CanStreamWriteReportsAFailedQuery) {
+  // Given
+  Harness harness(make_image(4), bd_re_config());
+  harness.device.add_injection_rule(fail_every(kOpcodeGetConfiguration));
+  DeviceSession session = harness.lock.begin_session("features");
+
+  // When
+  const Result<bool> streams = session.can_stream_write();
+
+  // Then
+  const Error* error = streams.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+}
+
+// TU-10-88
+TEST(DeviceIoLockTest, Write12VnrSetsTheVnrBit) {
+  // Given
+  PayloadRecordingDevice device;
+  Statistics statistics;
+  Logger logger;
+  DeviceIoLock lock(device, statistics, logger);
+  DeviceSession session = lock.begin_session("write");
+  const std::vector<std::byte> data(2 * kBlock);
+
+  // When
+  const Result<void> written = session.write12_vnr(10, data);
+
+  // Then
+  ASSERT_EQ(written.error_if_failed(), nullptr);
+  ASSERT_EQ(device.last_cdb.size(), kWrite12CdbSize);
+  EXPECT_EQ(device.last_cdb[0], std::byte{kOpcodeWrite12});
+  EXPECT_EQ(device.last_cdb[1], std::byte{0x00});
+  EXPECT_EQ(scsi_be32(device.last_cdb, 2), 10U);
+  EXPECT_EQ(scsi_be32(device.last_cdb, 6), 2U);
+  EXPECT_EQ(device.last_cdb[10], std::byte{0x40});
+}
+
+// TU-10-89
+TEST(DeviceIoLockTest, CanVnrWriteReadsTheBdWriteFeature) {
+  // Given
+  ImageOpticalDevice::Config config = bd_r_config();
+  config.media.bd_write_feature = true;
+  config.media.bd_write_svnr = true;
+  Harness harness(make_image(4), config);
+  DeviceSession session = harness.lock.begin_session("features");
+
+  // When
+  const Result<bool> vnr = session.can_vnr_write();
+
+  // Then
+  ASSERT_NE(vnr.value_or_null(), nullptr);
+  EXPECT_TRUE(*vnr.value_or_null());
+}
+
+// TU-10-90
+TEST(DeviceIoLockTest, CanVnrWriteReportsAFailedQuery) {
+  // Given
+  Harness harness(make_image(4), bd_r_config());
+  harness.device.add_injection_rule(fail_every(kOpcodeGetConfiguration));
+  DeviceSession session = harness.lock.begin_session("features");
+
+  // When
+  const Result<bool> vnr = session.can_vnr_write();
+
+  // Then
+  const Error* error = vnr.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+}
+
+// TU-10-87
+TEST(DeviceIoLockTest, TheDefaultCommandTimeoutWaitsForOpc) {
+  // Given
+  RecordingDevice device;
+  Statistics statistics;
+  Logger logger;
+  DeviceIoLock lock(device, statistics, logger);
+  DeviceSession session = lock.begin_session("ready");
+
+  // When
+  const Result<void> ready = session.test_unit_ready();
+
+  // Then
+  ASSERT_EQ(ready.error_if_failed(), nullptr);
+  ASSERT_EQ(device.timeouts.size(), 1U);
+  EXPECT_EQ(device.timeouts[0], std::chrono::seconds{120});
+}
+
+// LBA 32 の ECC ブロックが、復旧した中身の表に 0xEE で入っているもの
+struct RecoveredHarness : Harness {
+  RecoveredHarness() : Harness(make_image(128)) {
+    DeviceSession session = lock.begin_session("put");
+    session.recovered().put(32, std::vector<std::byte>(kEccBlockSize, std::byte{0xEE}));
+  }
+
+  [[nodiscard]] std::uint64_t commands() const { return statistics.snapshot().commands_issued; }
+};
+
+// TU-10-91
+TEST(DeviceIoLockTest, ReadsARecoveredBlockWithoutACommand) {
+  RecoveredHarness harness;
+  const std::uint64_t before = harness.commands();
+  DeviceSession session = harness.lock.begin_session("read");
+  std::vector<std::byte> out(kBlock);
+
+  const Result<std::size_t> read = session.read10(32, 1, out);
+
+  ASSERT_NE(read.value_or_null(), nullptr);
+  EXPECT_EQ(out.front(), std::byte{0xEE});
+  EXPECT_EQ(harness.commands(), before);
+}
+
+// TU-10-92
+TEST(DeviceIoLockTest, ReadsAcrossTheEdgesOfARecoveredBlock) {
+  RecoveredHarness harness;
+  DeviceSession session = harness.lock.begin_session("read");
+  std::vector<std::byte> out(36 * kBlock);
+
+  const Result<std::size_t> read = session.read10(30, 36, out);
+
+  ASSERT_NE(read.value_or_null(), nullptr);
+  EXPECT_EQ(*read.value_or_null(), out.size());
+  EXPECT_EQ(out[1 * kBlock], std::byte{32});
+  EXPECT_EQ(out[2 * kBlock], std::byte{0xEE});
+  EXPECT_EQ(out[33 * kBlock], std::byte{0xEE});
+  EXPECT_EQ(out[34 * kBlock], std::byte{65});
+}
+
+// TU-10-93
+TEST(DeviceIoLockTest, ReadsTheMediumBehindARecoveredBlock) {
+  RecoveredHarness harness;
+  DeviceSession session = harness.lock.begin_session("read");
+  std::vector<std::byte> out(kBlock);
+
+  const Result<std::size_t> read = session.read10_from_medium(32, 1, out);
+
+  ASSERT_NE(read.value_or_null(), nullptr);
+  EXPECT_EQ(out.front(), std::byte{33});
+}
+
+// TU-10-94
+TEST(DeviceIoLockTest, FailsWhenTheRestOfARecoveredReadFails) {
+  RecoveredHarness harness;
+  harness.device.inject_read_error(64, make_sense(3, 0x11));
+  DeviceSession session = harness.lock.begin_session("read");
+  std::vector<std::byte> out(33 * kBlock);
+
+  const Result<std::size_t> read = session.read10(32, 33, out);
+
+  EXPECT_NE(read.error_if_failed(), nullptr);
+}
+
+// TU-10-95
+TEST(DeviceIoLockTest, RefusesASmallBufferWhenReadingTheMedium) {
+  Harness harness(make_image(4));
+  DeviceSession session = harness.lock.begin_session("read");
+  std::vector<std::byte> out(kBlock);
+
+  const Result<std::size_t> read = session.read10_from_medium(0, 2, out);
+
+  EXPECT_NE(read.error_if_failed(), nullptr);
+}
+
+constexpr SenseData kDeferredWriteError{
+    .sense_key = kSenseKeyMediumError, .asc = kAscWriteError, .ascq = 0, .is_deferred = true};
+
+InjectionRule report(std::uint8_t opcode, const SenseData& sense, std::uint32_t fire_count = 1) {
+  return InjectionRule{.opcode = opcode,
+                       .lba = std::nullopt,
+                       .skip_count = 0,
+                       .fire_count = fire_count,
+                       .sense = sense};
+}
+
+// 1 ブロックを書いた BD-RE。
+struct WrittenHarness : Harness {
+  explicit WrittenHarness(const InjectionRule& rule)
+      : Harness(make_image(4), bd_re_config()), session(lock.begin_session("write")) {
+    const Result<void> written = session.write12(0, std::vector<std::byte>(kBlock));
+    is_written = written.error_if_failed() == nullptr;
+    device.add_injection_rule(rule);
+  }
+
+  [[nodiscard]] bool reads() {
+    std::vector<std::byte> out(kBlock);
+    const Result<std::size_t> read = session.read10(0, 1, out);
+    return read.value_or_null() != nullptr;
+  }
+
+  [[nodiscard]] std::optional<ErrorCode> synchronize() {
+    const Result<void> result = session.synchronize_cache();
+    const Error* error = result.error_if_failed();
+    return error == nullptr ? std::nullopt : std::optional{error->code};
+  }
+
+  DeviceSession session;
+  bool is_written = false;
+};
+
+// TU-10-96
+TEST(DeviceIoLockTest, IssuesACommandAgainAfterADeferredError) {
+  // Given
+  WrittenHarness harness(report(kOpcodeRead10, kDeferredWriteError));
+  ASSERT_TRUE(harness.is_written);
+
+  // When
+  const bool is_read = harness.reads();
+
+  // Then
+  EXPECT_TRUE(is_read);
+}
+
+// TU-10-97
+TEST(DeviceIoLockTest, FailsToSynchronizeAfterADeferredError) {
+  // Given
+  WrittenHarness harness(report(kOpcodeRead10, kDeferredWriteError));
+  ASSERT_TRUE(harness.is_written);
+  ASSERT_TRUE(harness.reads());
+
+  // When
+  const std::optional<ErrorCode> code = harness.synchronize();
+
+  // Then
+  EXPECT_EQ(code, ErrorCode::kDeviceIo);
+}
+
+// TU-10-98
+TEST(DeviceIoLockTest, ReportsADeferredErrorOnlyOnceWhenSynchronizing) {
+  // Given
+  WrittenHarness harness(report(kOpcodeRead10, kDeferredWriteError));
+  ASSERT_TRUE(harness.is_written);
+  ASSERT_TRUE(harness.reads());
+  ASSERT_EQ(harness.synchronize(), ErrorCode::kDeviceIo);
+
+  // When
+  const std::optional<ErrorCode> code = harness.synchronize();
+
+  // Then
+  EXPECT_EQ(code, std::nullopt);
+}
+
+// TU-10-99
+TEST(DeviceIoLockTest, FailsWhenSynchronizeCacheItselfReturnsADeferredError) {
+  // Given
+  WrittenHarness harness(report(kOpcodeSynchronizeCache, kDeferredWriteError));
+  ASSERT_TRUE(harness.is_written);
+
+  // When
+  const std::optional<ErrorCode> code = harness.synchronize();
+
+  // Then
+  EXPECT_EQ(code, ErrorCode::kDeviceIo);
+}
+
+// TU-10-100
+TEST(DeviceIoLockTest, ReturnsADeferredErrorWhenNothingWasWritten) {
+  // Given
+  Harness harness(make_image(4), bd_re_config());
+  harness.device.add_injection_rule(report(kOpcodeRead10, kDeferredWriteError));
+  DeviceSession session = harness.lock.begin_session("read");
+  std::vector<std::byte> out(kBlock);
+
+  // When
+  const Result<std::size_t> read = session.read10(0, 1, out);
+
+  // Then
+  EXPECT_NE(read.error_if_failed(), nullptr);
+}
+
+// TU-10-101
+TEST(DeviceIoLockTest, StopsIssuingACommandAfterRepeatedDeferredErrors) {
+  // Given
+  WrittenHarness harness(report(kOpcodeRead10, kDeferredWriteError, 0));
+  ASSERT_TRUE(harness.is_written);
+  const std::uint64_t issued = harness.statistics.snapshot().commands_issued;
+
+  // When
+  const bool is_read = harness.reads();
+
+  // Then
+  EXPECT_FALSE(is_read);
+  EXPECT_EQ(harness.statistics.snapshot().commands_issued, issued + 5);
+}
+
+// TU-10-102
+TEST(DeviceIoLockTest, FailsToSynchronizeAfterADriveReset) {
+  // Given
+  WrittenHarness harness(
+      report(kOpcodeRead10, make_sense(kSenseKeyUnitAttention, kAscPowerOnOrReset)));
+  ASSERT_TRUE(harness.is_written);
+  ASSERT_TRUE(harness.reads());
+
+  // When
+  const std::optional<ErrorCode> code = harness.synchronize();
+
+  // Then
+  EXPECT_EQ(code, ErrorCode::kDeviceIo);
+}
+
+// TU-10-103
+TEST(DeviceIoLockTest, SynchronizesAgainAfterAFailedSynchronizeCache) {
+  // Given
+  WrittenHarness harness(
+      report(kOpcodeSynchronizeCache, make_sense(kSenseKeyMediumError, kAscWriteError)));
+  ASSERT_TRUE(harness.is_written);
+  ASSERT_EQ(harness.synchronize(), ErrorCode::kDeviceIo);
+
+  // When
+  const std::optional<ErrorCode> code = harness.synchronize();
+
+  // Then
+  EXPECT_EQ(code, std::nullopt);
+}
+
+// TU-10-104
+TEST(DeviceIoLockTest, ReturnsARecoveredErrorAsAFailure) {
+  // Given
+  constexpr std::uint8_t kSenseKeyRecoveredError = 0x1;
+  WrittenHarness harness(report(kOpcodeRead10, make_sense(kSenseKeyRecoveredError, 0x18)));
+  ASSERT_TRUE(harness.is_written);
+
+  // When
+  const bool is_read = harness.reads();
+
+  // Then
+  EXPECT_FALSE(is_read);
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -43,7 +43,19 @@ else
   git fetch origin main:main
 fi
 
-echo "== 2. 公開リポジトリへ送るコミットを検査する"
+echo "== 2. main を Release 構成でビルドしてテストする"
+# 作業ツリーではなく main の内容を検査する。チェックアウト中のブランチや未コミットの変更は
+# タグを付ける内容ではないため。
+release_tree="$(mktemp -d)"
+trap 'rm -rf "${release_tree}"' EXIT
+git archive main | tar -x -C "${release_tree}"
+# || の左辺では set -e が効かないため、3 つのコマンドを && でつなぎ、どれが失敗しても止める。
+(cd "${release_tree}" &&
+  CXX=clang++ cmake --preset release -DBUILD_TESTING=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON &&
+  cmake --build --preset release &&
+  ctest --preset release) || fail "main の Release 構成でのビルドかテストが失敗した"
+
+echo "== 3. 公開リポジトリへ送るコミットを検査する"
 git fetch public-repo
 check_args=(--head main --mode merge)
 if git rev-parse -q --verify refs/remotes/public-repo/main >/dev/null; then
@@ -60,10 +72,10 @@ main_commit="$(git rev-parse main)"
 parent_count="$(git rev-list --parents -n 1 "${main_commit}" | wc -w)"
 [[ "${parent_count}" -eq 3 ]] || fail "main の先頭 ${main_commit:0:12} が merge commit ではない"
 
-echo "== 3. 注釈付きタグ ${version} を作る"
+echo "== 4. 注釈付きタグ ${version} を作る"
 git tag -a "${version}" -m "${version}" "${main_commit}"
 
-echo "== 4. タグが main に含まれることを確かめる"
+echo "== 5. タグが main に含まれることを確かめる"
 git merge-base --is-ancestor "${version}" main || fail "タグ ${version} が main に含まれない"
 
 echo "  ブランチ:   main (${main_commit:0:12})"
@@ -72,9 +84,9 @@ echo "  コミット数: $(git rev-list --count "${range}") (${range})"
 read -r -p "非公開リポジトリと公開リポジトリへ送りますか？ [y/N] " answer
 [[ "${answer}" == y ]] || fail "どのリポジトリへも送っていない。タグ ${version} はローカルに残っている"
 
-echo "== 5. タグを非公開リポジトリへ送る"
+echo "== 6. タグを非公開リポジトリへ送る"
 git push origin "${version}"
 
-echo "== 6. main とタグを公開リポジトリへ送る"
+echo "== 7. main とタグを公開リポジトリへ送る"
 git push --no-verify public-repo main "${version}"
 echo "完了: ${version} を公開リポジトリへ送った"

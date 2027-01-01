@@ -1,4 +1,4 @@
-#include "blurayfs/dump/reporter.hpp"
+#include "rurifs/dump/reporter.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -9,7 +9,7 @@
 #include <string>
 #include <string_view>
 
-namespace blurayfs {
+namespace rurifs {
 
 namespace {
 
@@ -47,6 +47,8 @@ std::string_view to_string(Section section) noexcept {
       return "tree";
     case Section::kXattr:
       return "xattr";
+    case Section::kCapacity:
+      return "capacity";
     case Section::kSummary:
       return "summary";
   }
@@ -140,14 +142,4 @@ std::string format_iso8601(FileTime time) {
   return text;
 }
 
-std::string_view to_string(TargetKind kind) noexcept {
-  switch (kind) {
-    case TargetKind::kImage:
-      return "image";
-    case TargetKind::kDevice:
-      return "device";
-  }
-  return "unknown";
-}
-
-}  // namespace blurayfs
+}  // namespace rurifs

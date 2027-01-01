@@ -1,4 +1,4 @@
-#include "blurayfs/udf/xattr_mapper.hpp"
+#include "rurifs/udf/xattr_mapper.hpp"
 
 #include <gtest/gtest.h>
 
@@ -10,12 +10,12 @@
 #include <string_view>
 #include <vector>
 
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/udf/extended_attribute.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/udf/extended_attribute.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr LogicalBlockAddress kLocation{.logical_block_number = 12,
@@ -38,9 +38,9 @@ void append_le32(std::vector<std::byte>& out, std::uint32_t value) {
 }
 
 // 長さ欄は引数で与える。`name` / `value` の実長と食い違わせた並びも作れる。
-std::vector<std::byte> blurayfs_payload(std::string_view name, std::span<const std::byte> value,
-                                        std::optional<std::uint32_t> declared_name_length = {},
-                                        std::optional<std::uint32_t> declared_value_length = {}) {
+std::vector<std::byte> rurifs_payload(std::string_view name, std::span<const std::byte> value,
+                                      std::optional<std::uint32_t> declared_name_length = {},
+                                      std::optional<std::uint32_t> declared_value_length = {}) {
   std::vector<std::byte> payload;
   append_le32(payload, declared_name_length.value_or(static_cast<std::uint32_t>(name.size())));
   append_le32(payload, declared_value_length.value_or(static_cast<std::uint32_t>(value.size())));
@@ -50,10 +50,10 @@ std::vector<std::byte> blurayfs_payload(std::string_view name, std::span<const s
   return payload;
 }
 
-RawExtendedAttribute blurayfs_attribute(std::vector<std::byte> payload) {
+RawExtendedAttribute rurifs_attribute(std::vector<std::byte> payload) {
   RawExtendedAttribute attribute;
   attribute.type = kImplementationUseAttributeType;
-  attribute.identifier = std::string(kBlurayfsXattrIdentifier);
+  attribute.identifier = std::string(kRurifsXattrIdentifier);
   attribute.payload = std::move(payload);
   return attribute;
 }
@@ -81,11 +81,11 @@ struct Mapping {
 };
 
 // TU-41-01
-TEST(XattrMapperTest, MapsABlurayfsAttribute) {
+TEST(XattrMapperTest, MapsARurifsAttribute) {
   const std::vector<std::byte> value(3, kValueFill);
   Mapping mapping;
 
-  mapping.run({blurayfs_attribute(blurayfs_payload("user.foo", value))});
+  mapping.run({rurifs_attribute(rurifs_payload("user.foo", value))});
 
   ASSERT_EQ(mapping.entries.size(), 1U);
   EXPECT_EQ(mapping.entries[0].name, "user.foo");
@@ -95,55 +95,55 @@ TEST(XattrMapperTest, MapsABlurayfsAttribute) {
 }
 
 // TU-41-02
-TEST(XattrMapperTest, MapsABlurayfsAttributeWithAnEmptyValue) {
+TEST(XattrMapperTest, MapsARurifsAttributeWithAnEmptyValue) {
   Mapping mapping;
 
-  mapping.run({blurayfs_attribute(blurayfs_payload("user.foo", {}))});
+  mapping.run({rurifs_attribute(rurifs_payload("user.foo", {}))});
 
   ASSERT_EQ(mapping.entries.size(), 1U);
   EXPECT_TRUE(mapping.entries[0].value.empty());
 }
 
 // TU-41-03
-TEST(XattrMapperTest, DropsABlurayfsAttributeWithAnEmptyName) {
+TEST(XattrMapperTest, DropsARurifsAttributeWithAnEmptyName) {
   const std::vector<std::byte> value(3, kValueFill);
   Mapping mapping;
 
-  mapping.run({blurayfs_attribute(blurayfs_payload("", value))});
+  mapping.run({rurifs_attribute(rurifs_payload("", value))});
 
   EXPECT_TRUE(mapping.entries.empty());
 }
 
 // TU-41-04
-TEST(XattrMapperTest, DropsABlurayfsAttributeWhoseLengthsExceedThePayload) {
+TEST(XattrMapperTest, DropsARurifsAttributeWhoseLengthsExceedThePayload) {
   const std::vector<std::byte> value(3, kValueFill);
   Mapping mapping;
 
-  mapping.run({blurayfs_attribute(blurayfs_payload("user.foo", value, std::nullopt, 64))});
+  mapping.run({rurifs_attribute(rurifs_payload("user.foo", value, std::nullopt, 64))});
 
   EXPECT_TRUE(mapping.entries.empty());
   EXPECT_FALSE(mapping.failures.entries().empty());
 }
 
 // TU-41-05
-TEST(XattrMapperTest, MapsABlurayfsAttributeWhoseValueIsExactlyAtTheLimit) {
+TEST(XattrMapperTest, MapsARurifsAttributeWhoseValueIsExactlyAtTheLimit) {
   const XattrMapper::Limits limits;
   const std::vector<std::byte> value(limits.max_value_bytes, kValueFill);
   Mapping mapping;
 
-  mapping.run({blurayfs_attribute(blurayfs_payload("user.foo", value))});
+  mapping.run({rurifs_attribute(rurifs_payload("user.foo", value))});
 
   ASSERT_EQ(mapping.entries.size(), 1U);
   EXPECT_EQ(mapping.entries[0].value.size(), limits.max_value_bytes);
 }
 
 // TU-41-06
-TEST(XattrMapperTest, DropsABlurayfsAttributeWhoseValueExceedsTheLimit) {
+TEST(XattrMapperTest, DropsARurifsAttributeWhoseValueExceedsTheLimit) {
   const XattrMapper::Limits limits;
   const std::vector<std::byte> value(limits.max_value_bytes + 1, kValueFill);
   Mapping mapping;
 
-  mapping.run({blurayfs_attribute(blurayfs_payload("user.foo", value))});
+  mapping.run({rurifs_attribute(rurifs_payload("user.foo", value))});
 
   EXPECT_TRUE(mapping.entries.empty());
   EXPECT_FALSE(mapping.failures.entries().empty());
@@ -231,8 +231,8 @@ TEST(XattrMapperTest, KeepsTheFirstOfTwoAttributesWithTheSameName) {
   const std::vector<std::byte> second(5, std::byte{0x11});
   Mapping mapping;
 
-  mapping.run({blurayfs_attribute(blurayfs_payload("user.foo", first)),
-               blurayfs_attribute(blurayfs_payload("user.foo", second))});
+  mapping.run({rurifs_attribute(rurifs_payload("user.foo", first)),
+               rurifs_attribute(rurifs_payload("user.foo", second))});
 
   ASSERT_EQ(mapping.entries.size(), 1U);
   EXPECT_EQ(mapping.entries[0].value, first);
@@ -244,7 +244,7 @@ TEST(XattrMapperTest, KeepsTheRecordedOrderOfTheMappedAttributes) {
   without_identifier.type = kFileTimesAttributeType;
   Mapping mapping;
 
-  mapping.run({blurayfs_attribute(blurayfs_payload("user.first", to_bytes("1"))),
+  mapping.run({rurifs_attribute(rurifs_payload("user.first", to_bytes("1"))),
                udf_attribute("*Some Other Writer", to_bytes("x")), without_identifier,
                udf_attribute("*UDF DVD CGMS Info", to_bytes("2"))});
 
@@ -267,8 +267,8 @@ TEST(XattrMapperTest, ReturnsAnEmptyListForAnEmptyInput) {
 TEST(XattrMapperTest, MapsTheSecurityAndTrustedNamespaces) {
   Mapping mapping;
 
-  mapping.run({blurayfs_attribute(blurayfs_payload("security.NTACL", to_bytes("acl"))),
-               blurayfs_attribute(blurayfs_payload("trusted.foo", to_bytes("t")))});
+  mapping.run({rurifs_attribute(rurifs_payload("security.NTACL", to_bytes("acl"))),
+               rurifs_attribute(rurifs_payload("trusted.foo", to_bytes("t")))});
 
   ASSERT_EQ(mapping.entries.size(), 2U);
   EXPECT_EQ(mapping.entries[0].name, "security.NTACL");
@@ -276,10 +276,20 @@ TEST(XattrMapperTest, MapsTheSecurityAndTrustedNamespaces) {
 }
 
 // TU-41-18
+TEST(XattrMapperTest, ExposesTheAccessAclName) {
+  Mapping mapping;
+
+  mapping.run({rurifs_attribute(rurifs_payload("system.posix_acl_access", to_bytes("acl")))});
+
+  ASSERT_EQ(mapping.entries.size(), 1U);
+  EXPECT_EQ(mapping.entries[0].name, "system.posix_acl_access");
+}
+
+// TU-41-26
 TEST(XattrMapperTest, DropsAnAttributeInADisallowedNamespace) {
   Mapping mapping;
 
-  mapping.run({blurayfs_attribute(blurayfs_payload("system.posix_acl_access", to_bytes("acl")))});
+  mapping.run({rurifs_attribute(rurifs_payload("system.foo", to_bytes("v")))});
 
   EXPECT_TRUE(mapping.entries.empty());
 }
@@ -290,16 +300,16 @@ TEST(XattrMapperTest, DropsAnAttributeWhoseNameIsTooLong) {
   ASSERT_EQ(name.size(), 256U);
   Mapping mapping;
 
-  mapping.run({blurayfs_attribute(blurayfs_payload(name, to_bytes("v")))});
+  mapping.run({rurifs_attribute(rurifs_payload(name, to_bytes("v")))});
 
   EXPECT_TRUE(mapping.entries.empty());
 }
 
 // TU-41-20
-TEST(XattrMapperTest, DropsABlurayfsAttributeWithAnIncompleteHeader) {
+TEST(XattrMapperTest, DropsARurifsAttributeWithAnIncompleteHeader) {
   Mapping mapping;
 
-  mapping.run({blurayfs_attribute(std::vector<std::byte>(4, std::byte{0}))});
+  mapping.run({rurifs_attribute(std::vector<std::byte>(4, std::byte{0}))});
 
   EXPECT_TRUE(mapping.entries.empty());
   EXPECT_FALSE(mapping.failures.entries().empty());
@@ -309,8 +319,8 @@ TEST(XattrMapperTest, DropsABlurayfsAttributeWithAnIncompleteHeader) {
 TEST(XattrMapperTest, DropsAnApplicationUseAttribute) {
   RawExtendedAttribute attribute;
   attribute.type = kApplicationUseAttributeType;
-  attribute.identifier = std::string(kBlurayfsXattrIdentifier);
-  attribute.payload = blurayfs_payload("user.foo", to_bytes("v"));
+  attribute.identifier = std::string(kRurifsXattrIdentifier);
+  attribute.payload = rurifs_payload("user.foo", to_bytes("v"));
   Mapping mapping;
 
   mapping.run({attribute});
@@ -349,7 +359,7 @@ TEST(XattrMapperTest, RecordsAFailureWithoutAPathWhenThePathIsUnknown) {
   Mapping mapping;
   mapping.path.clear();
 
-  mapping.run({blurayfs_attribute(std::vector<std::byte>(4, std::byte{0}))});
+  mapping.run({rurifs_attribute(std::vector<std::byte>(4, std::byte{0}))});
 
   ASSERT_EQ(mapping.failures.entries().size(), 1U);
   EXPECT_FALSE(mapping.failures.entries()[0].path.has_value());
@@ -360,11 +370,11 @@ TEST(XattrMapperTest, RecordsAFailureEvenWhenWarningsAreDisabled) {
   Mapping mapping;
   mapping.logger.set_level(LogLevel::kError);
 
-  mapping.run({blurayfs_attribute(std::vector<std::byte>(4, std::byte{0}))});
+  mapping.run({rurifs_attribute(std::vector<std::byte>(4, std::byte{0}))});
 
   EXPECT_TRUE(mapping.entries.empty());
   EXPECT_EQ(mapping.failures.entries().size(), 1U);
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

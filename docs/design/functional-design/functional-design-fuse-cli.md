@@ -1,12 +1,12 @@
-# 機能設計書: `blurayfs` の CLI
+# 機能設計書: `rurifs` の CLI
 
 本書は [functional-design.md](../functional-design.md) のサブドキュメントであり、
-FUSE デーモン **`blurayfs`** の CLI（受け付けるオプション・終了ステータス・
+FUSE デーモン **`rurifs`** の CLI（受け付けるオプション・終了ステータス・
 マウント失敗時のメッセージ形式）を定める。
 
 親文書との境界は次のとおり:
 
-- **本書に書く**: 利用者から見える`blurayfs`のコマンドラインの外部仕様
+- **本書に書く**: 利用者から見える`rurifs`のコマンドラインの外部仕様
 - **[functional-design-fuse.md](functional-design-fuse.md)に残す**:
   オプションを解析・適用するクラス（`MountOptions`など）の設計
 
@@ -14,62 +14,67 @@ FUSE デーモン **`blurayfs`** の CLI（受け付けるオプション・終�
 
 ## API 設計
 
-### CLI: `blurayfs`
+### CLI: `rurifs`
 
 ```
-blurayfs [FUSE オプション] [-o <マウントオプション>] <device|--image <path>> <mountpoint>
-blurayfs -h | --help | -V | --version
+rurifs [FUSE オプション] [-o <マウントオプション>] <device> <mountpoint>
+rurifs -h | --help | -V | --version
 ```
 
-**blurayfs が受け付ける FUSE のオプション**:
+**rurifs が受け付ける FUSE のオプション**:
 
-`MountOptions::parse()` が自前で解析し、この表と次の「blurayfs 固有オプション」の表に無いオプションは
+`MountOptions::parse()` が自前で解析し、この表と次の「rurifs 固有オプション」の表に無いオプションは
 オプションの誤り（`kInvalidOption`）とする（`-o auto_unmount` など libfuse が持つものも含む）。
 libfuse へ渡す引数は `MountOptions::build_fuse_args()` が組み立てる。
+`-o ro` も `-o rw` も無ければ、rurifs が記録できるディスクは読み書きできるマウントに、記録できないディスクは読み取り専用のマウントになる。
+ただし、記録できないディスクに当てるジャーナルが残っていれば、マウントを失敗させる（functional-design-journal.md「当てられないとき」）。
 
 | オプション | 意味 |
 |-----------|------|
 | `-h` / `--help` | 使用法を stdout に出して終わる (F-34) |
-| `-V` / `--version` | `blurayfs <版>` を stdout に出して終わる (F-34)。`--help` と両方あれば `--help` を出す |
+| `-V` / `--version` | `rurifs <版>` を stdout に出して終わる (F-34)。`--help` と両方あれば `--help` を出す |
 | `-f` | フォアグラウンド実行。ログ出力先が stderr へ切り替わる (F-12) |
 | `-d` | デバッグ。`-f` を含み、`log_level=trace` 相当となる |
 | `-s` | シングルスレッドセッションループ(既定はマルチスレッド) (F-20) |
 | `-o allow_other` | 他ユーザーからのアクセスを許可 (F-09) |
-| `-o ro` | 読み取り専用。**指定の有無にかかわらず常に有効** (F-01) |
+| `-o ro` | 読み取り専用でマウントする。記録できるかを判定しない。`-o rw` と両方あれば後に書いたほうを採る (F-01) |
+| `-o rw` | 読み書きできるマウントを要求する。rurifs が記録できないディスクではマウントを失敗させる（[functional-design-fuse.md](functional-design-fuse.md)「MountLifecycle」の「読み書きできるマウント」）。書き込みの操作は、`write`・`setattr`・`fallocate`・`setxattr`・`removexattr` と、名前空間の操作（F-32）を受け付ける。デバイスファイル・FIFO・ソケットの作成（`mknod`）には `EROFS` を返す。`--help` のこのオプションの説明に、`fsync(2)` はメディアへの記録を待たずホストのジャーナルを同期すること、ジャーナルがユーザーデータを平文で含むこと、ジャーナルを当てる先の判定がビット単位の複製を見分けられないこと、照合で検出できない書き換え（BD-RE で使用中の領域をその場で書き換えるなど）があることを書く (F-25 / F-30) |
 
-**blurayfs 固有オプション**:
+**rurifs 固有オプション**:
 
 | オプション | 型 | 既定値 | 要件 |
 |-----------|----|--------|------|
-| `--image <path>` | パス | — | 仮想ディスクイメージをマウントする。`<device>` と排他 (F-06) |
 | `log_level=<level>` | `error`\|`warn`\|`info`\|`debug`\|`trace` | `info` | F-12 |
 | `cache_size=<size>` | サイズ(`K`/`M`/`G` 接尾辞可) | `256M` | F-08 / F-19。ユーザーデータのキャッシュと、ツリー構築中に持つメタデータの上限。32 MiB 以上の 32 MiB の整数倍に限り、満たさなければオプションの誤り（`kInvalidOption`）とする |
-| `read_retries=<n>` | 整数 | `3` | F-13。暫定値（課題管理表 I-5） |
-| `retry_backoff_ms=<ms>` | 整数 | `100` | F-13。初回待機時間。暫定値（課題管理表 I-5） |
-| `retry_backoff_max_ms=<ms>` | 整数 | `2000` | F-13。指数バックオフの上限。暫定値（課題管理表 I-5） |
 | `ready_timeout=<sec>` | 整数 | `90` | F-17。レディ待ちの全体のタイムアウト |
 | `load_medium` | フラグ | 無効 | F-17。レディ待ちでトレイが開いていたら閉じる |
 | `eject_on_unmount` | フラグ | 無効 | F-18 |
-| `ua_retry_limit=<n>` | 整数 | `8` | F-10。UNIT ATTENTION 再実行の上限 |
 | `attr_timeout=<sec>` | 実数 | `1.0` | F-20。カーネルキャッシュの属性有効期間 |
 | `entry_timeout=<sec>` | 実数 | `1.0` | F-20。同 エントリ有効期間 |
-| `ignore_unrecorded` | フラグ | 無効 | F-02。種別 0 の AD が記録済み範囲外を指す場合、`EIO` ではなくゼロ埋めとして継続する。**構造的な破損を隠すため、サルベージ用途に限る** |
-| `max_extents_per_file=<n>` | 整数 | `65536` | F-02 / F-25。上限超過時は当該範囲を `EIO` とする |
-| `max_ad_chain=<n>` | 整数 | `1024` | F-02。AED 連鎖長の上限 |
+| `dirty_limit=<size>` | サイズ(`K`/`M`/`G` 接尾辞可) | `256M` | F-25。載せた結果 dirty の総量がこれを超えた `write(2)` は、データを dirty 層に載せたうえで、総量がこれ以下に戻るまで完了しない（先に完了を待たせた `write(2)` が残る間に来た `write(2)` も、その後に完了する）。書き出しに失敗して総量を減らせないときは、`EIO` で完了する。64 KiB 以上の 64 KiB の整数倍 |
+| `flush_interval=<sec>` | 整数 | `300` | F-25。最も古い dirty データがこの秒数たったら書き出す。1 以上 |
+| `journal_dir=<パス>` | パス | `$XDG_STATE_HOME/rurifs`（`XDG_STATE_HOME`が無ければ`$HOME/.local/state/rurifs`） | F-30。ホスト側ジャーナルの置き場所。相対パスは起動したときの作業ディレクトリから数える。読み書きできるマウントで、無ければ`0700`で作り、実行ユーザーの所有でグループかほかのユーザーに書き込みの許可があれば`0700`に変え、ほかのユーザーの所有ならマウントを失敗させる |
+| `journal_limit=<size>` | サイズ(`K`/`M`/`G` 接尾辞可) | `2G` | F-30。置き場所全体の大きさの上限。超えたら使っていないジャーナルを古い順に消し、使っているジャーナルだけで超えたら追記をやめる。64 MiB 以上 |
+| `recovery=partial` | 値は `partial` だけ | 無効 | F-30。残っているジャーナルを当てられないとき、マウントを失敗させずに、戻せる変更だけを戻して読み書きできるマウントにする。戻せなかった操作をログに出し、使ったジャーナルを`.rejected-<日時>`の名前で残す（functional-design-journal.md「当てられないとき」）。当てられないときのほかは、付けても動作は変わらない。復旧しても記録できないディスクでは、付けてもマウントを失敗させる |
+| `verify_data` | フラグ | 無効 | F-36。ファイルデータを、ドライブの書き込み後ベリファイを省かずに記録する。無効のときは、ドライブが対応していれば（BD-R は VNR (Verify Not Required)、BD-RE は Streaming）、ファイルデータをベリファイを省いて記録する。メタデータは常にベリファイを省かずに記録する。`--help` のこのオプションの説明に、BD-R と BD-RE のそれぞれの省き方を書く |
 | `uid=<n\|名前>` | 整数またはユーザー名 | ディスクの値 | F-21。全ファイルの `st_uid` を上書きする |
 | `gid=<n\|名前>` | 整数またはグループ名 | ディスクの値 | F-21。全ファイルの `st_gid` を上書きする |
 | `umask=<8進>` | 8 進数 | `0000` | F-21。ファイルとディレクトリの双方から権限ビットを落とす |
 | `fmask=<8進>` | 8 進数 | `umask` の値 | F-21。ファイルにのみ適用し `umask` より優先する |
 | `dmask=<8進>` | 8 進数 | `umask` の値 | F-21。ディレクトリにのみ適用し `umask` より優先する |
 
-> **暫定値の扱い**: `read_retries` / `retry_backoff_ms` / `retry_backoff_max_ms` の
-> 既定値は暫定値である（課題管理表 I-5）。F-13 は P0 の時点で既定値のドキュメント化を
-> 要求するため、本書で値を定めて `--help` に記載している。値を変えるときは
-> 本書と `--help` を同時に更新する。
+`--help` は、オプションの一覧の後に「BD-R における容量消費」の独立した節を持ち、次のことを書く (F-31)。
 
-> **`attr_timeout` / `entry_timeout` を無限大にしない理由**: F-20 の構造的制約。
-> P0 ではディスク内容が変化しないため無限大でも正しいが、P1 で無効化通知が
-> 必要になったときに設定経路ごと作り直すことを避ける。
+- ファイルを書き換えても、前の内容の場所は空きに戻らない
+- ファイルの削除・縮小と、`fallocate(2)` で穴を開けることでは、空きは戻らない
+- 記録は 64 KiB 単位で、その単位の残りは後から使えない
+- 断片化したファイルを書き直してまとめても、元の場所は空きに戻らない
+- ファイルを伸ばしてできた穴に書くと、新しく容量を使う
+- `fallocate(2)` は空きを調べるだけで、場所を予約しない
+
+> **`attr_timeout` / `entry_timeout` を 1.0 秒にする理由**: 書き込みの内容とサイズはカーネルを通るので、
+> 書いたプロセスと別のプロセスにもすぐ見える。一方、書き出しで変わる `st_blocks` はカーネルを通らずに変わるので、
+> `attr_timeout` の間は古い値が見える。この間を短く保つため、大きな値にしない。
 
 **終了ステータス**:
 
@@ -77,13 +82,15 @@ libfuse へ渡す引数は `MountOptions::build_fuse_args()` が組み立てる�
 |----|------|
 | 0 | 正常にアンマウントされた。`-h`/`--help`・`-V`/`--version` で表示して終えた場合も 0 |
 | 1 | マウントに失敗した(デバイス・権限・メディア・オプション不正) |
-| 2 | マウント中に致命的なエラーが発生した(無効化状態のままアンマウントされた) |
+| 2 | マウント中に致命的なエラーが発生した(無効化状態のままアンマウントされた)、またはアンマウントの書き出しに失敗した（F-25） |
+
+記録の終わりまで待って結果を端末に出すアンマウントは、`rurifs-umount` で行う（[functional-design-umount.md](functional-design-umount.md)）。
 
 **マウント失敗時のメッセージ形式** (`describe_mount_failure()`、F-14):
 
 ```
-blurayfs: <ErrorCode>: <detail>
-blurayfs: <案内>          ← 案内が定義されている ErrorCode のときだけ出る
+rurifs: <ErrorCode>: <detail>
+rurifs: <案内>          ← 案内が定義されている ErrorCode のときだけ出る
 ```
 
 1行目は常に出力し、`ErrorCode` の実値 (`to_string()`) と詳細説明を含む。
@@ -99,13 +106,13 @@ blurayfs: <案内>          ← 案内が定義されている ErrorCode のと�
    `MountLifecycle::startup()` が呼ばれる前の段階で失敗するため、
    上記の形式にもこの `describe_mount_failure()` にも従わない。
    `main.cpp` が `detail` の1行と `MountOptions::help_text()` の全文を出す。
-2. **`fuse_session_new()` の失敗**。`blurayfs` が渡す
+2. **`fuse_session_new()` の失敗**。`rurifs` が渡す
    FUSE引数は `MountOptions::build_fuse_args()` が組み立てる常に有効な
    固定パターンのみであり、現在の実装ではこの分岐が利用者の操作では
-   実質到達しない（メモリ不足など `blurayfs` の外側の要因でのみ起こりうる）。
-   到達した場合、`main.cpp` は `"blurayfs: failed to create the FUSE session"`
+   実質到達しない（メモリ不足など `rurifs` の外側の要因でのみ起こりうる）。
+   到達した場合、`main.cpp` は `"rurifs: failed to create the FUSE session"`
    の1行のみを出す。
 3. **`fuse_session_mount()` の失敗**。`-o allow_other` を
    `/etc/fuse.conf` の `user_allow_other` 未設定で使った場合が代表例で、
    原因は `fusermount3`（libfuse）が自分の名前で出力する。`main.cpp` は
-   `"blurayfs: failed to mount at <mountpoint>"` の1行のみを出し、原因は含めない。
+   `"rurifs: failed to mount at <mountpoint>"` の1行のみを出し、原因は含めない。

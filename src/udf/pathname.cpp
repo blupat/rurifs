@@ -1,17 +1,20 @@
-#include "blurayfs/udf/pathname.hpp"
+#include "rurifs/udf/pathname.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/result.hpp"
-#include "blurayfs/udf/byte_reader.hpp"
-#include "blurayfs/udf/osta_compressed_unicode.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/result.hpp"
+#include "rurifs/udf/byte_reader.hpp"
+#include "rurifs/udf/osta_compressed_unicode.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 void append_component(std::string& path, std::string_view name) {
@@ -19,6 +22,47 @@ void append_component(std::string& path, std::string_view name) {
     path.push_back('/');
   }
   path.append(name);
+}
+
+constexpr std::size_t kMaxComponentBytes = 255;
+
+void put_component(std::vector<std::byte>& out, std::uint8_t type,
+                   std::span<const std::byte> identifier) {
+  out.push_back(static_cast<std::byte>(type));
+  out.push_back(static_cast<std::byte>(identifier.size()));
+  out.push_back(std::byte{0});
+  out.push_back(std::byte{0});
+  out.insert(out.end(), identifier.begin(), identifier.end());
+}
+
+Error invalid_path(ErrorCode code, std::string detail) {
+  return Error{
+      .code = code, .sense = std::nullopt, .lba = std::nullopt, .detail = std::move(detail)};
+}
+
+// 要素 1 つを Path Component にして out へ足す。空の要素は書かない。
+Result<void> encode_component(std::string_view name, std::vector<std::byte>& out) {
+  if (name.empty()) {
+    return {};
+  }
+  if (name == ".") {
+    put_component(out, 4, {});
+    return {};
+  }
+  if (name == "..") {
+    put_component(out, 3, {});
+    return {};
+  }
+  const Result<std::vector<std::byte>> encoded = OstaCompressedUnicode::encode_cs0(name);
+  const std::vector<std::byte>* identifier = encoded.value_or_null();
+  if (identifier == nullptr) {
+    return *encoded.error_if_failed();
+  }
+  if (identifier->size() > kMaxComponentBytes) {
+    return invalid_path(ErrorCode::kNameTooLong, "path component too long");
+  }
+  put_component(out, 5, *identifier);
+  return {};
 }
 
 }  // namespace
@@ -91,4 +135,25 @@ Result<std::string> decode_pathname(std::span<const std::byte> raw) {
   }
 }
 
-}  // namespace blurayfs
+Result<std::vector<std::byte>> encode_pathname(std::string_view path) {
+  if (path.empty()) {
+    return invalid_path(ErrorCode::kInvalidOption, "empty symbolic link target");
+  }
+  std::vector<std::byte> out;
+  if (path.front() == '/') {
+    put_component(out, 2, {});
+  }
+  std::size_t begin = 0;
+  while (begin <= path.size()) {
+    const std::size_t end = std::min(path.find('/', begin), path.size());
+    const Result<void> added = encode_component(path.substr(begin, end - begin), out);
+    const Error* refused = added.error_if_failed();
+    if (refused != nullptr) {
+      return *refused;
+    }
+    begin = end + 1;
+  }
+  return out;
+}
+
+}  // namespace rurifs

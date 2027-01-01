@@ -13,7 +13,7 @@
 #include "support/image/icb_builder.hpp"
 #include "support/image/udf_crc.hpp"
 
-namespace blurayfs::image {
+namespace rurifs::image {
 namespace {
 
 std::uint16_t le16_at(std::span<const std::byte> image, std::size_t offset) {
@@ -554,9 +554,15 @@ constexpr std::array<TreeDescriptor, 7> kFixedTreeDescriptors{{
 }};
 
 // Metadata File (`icb_lba` の File Entry) が指すエクステント。
+// Metadata File と Mirror は Extended File Entry で、可変長の欄は 216 バイト目から、
+// Length of Extended Attributes は 208 バイト目にある。
+constexpr std::size_t kExtendedEntryVariableOffset = 216;
+constexpr std::size_t kExtendedEntryEaLengthOffset = 208;
+
 LongAdView short_ad_of_metadata_file(std::span<const std::byte> image, std::uint32_t icb_lba) {
   const std::span<const std::byte> entry = block_at(image, icb_lba);
-  const std::size_t offset = allocation_descriptors_offset(entry);
+  const std::size_t offset =
+      kExtendedEntryVariableOffset + le32_at(entry, kExtendedEntryEaLengthOffset);
   return LongAdView{.length = le32_at(entry, offset) & 0x3FFFFFFFU,
                     .block = le32_at(entry, offset + 4),
                     .partition = 0};
@@ -683,7 +689,7 @@ TEST(ImageBuilderTest, PlacesTheTreeInThePhysicalPartitionForAPhysicalPartitionM
 
 // TU-22-74
 TEST(ImageBuilderTest, PlacesTheRequestedExtendedAttributesInTheRegularFileEntry) {
-  const std::vector<std::byte> attributes = encode_blurayfs_xattr_attribute(
+  const std::vector<std::byte> attributes = encode_rurifs_xattr_attribute(
       "user.foo", std::vector<std::byte>{std::byte{'b'}, std::byte{'a'}, std::byte{'r'}});
   const std::vector<std::byte> image =
       ImageBuilder{}.with_regular_file_extended_attributes(attributes).build();
@@ -766,5 +772,106 @@ TEST(ImageBuilderTest, WritesASecondPartitionAndItsPartitionMap) {
   EXPECT_EQ(le16_at(last_map, 4), kSecondPartitionNumber);
 }
 
+// TU-22-78
+TEST(ImageBuilderTest, WritesThePartitionAccessType) {
+  constexpr std::uint32_t kOverwritable = 4;
+  const std::vector<std::byte> image =
+      ImageBuilder{}.with_partition_access_type(kOverwritable).build();
+
+  const std::span<const std::byte> partition = block_at(image, ImageBuilder::main_vds_lba_of(2));
+  EXPECT_EQ(le32_at(partition, 184), kOverwritable);
+}
+
+// TU-22-79
+TEST(ImageBuilderTest, WritesTheUnallocatedSpaceLengthsOfThePartitionHeader) {
+  const std::vector<std::byte> image = ImageBuilder{}.with_unallocated_space(2048, 4096).build();
+
+  const std::span<const std::byte> partition = block_at(image, ImageBuilder::main_vds_lba_of(2));
+  EXPECT_EQ(le32_at(partition, 56), 2048U);
+  EXPECT_EQ(le32_at(partition, 64), 4096U);
+}
+
+// TU-22-80
+TEST(ImageBuilderTest, WritesTheDomainFlagsOfTheLogicalVolumeAndTheFileSet) {
+  const std::vector<std::byte> image = ImageBuilder{}.with_domain_flags(1, 2).build();
+
+  const std::span<const std::byte> lvd = block_at(image, ImageBuilder::main_vds_lba_of(3));
+  EXPECT_EQ(std::to_integer<unsigned>(lvd[216 + 24 + 2]), 1U);
+  const std::span<const std::byte> fsd = block_at(image, kFileSetLba);
+  EXPECT_EQ(std::to_integer<unsigned>(fsd[416 + 24 + 2]), 2U);
+}
+
+// TU-22-84
+TEST(ImageBuilderTest, WritesANextUniqueIdAboveEveryDefaultUniqueId) {
+  // When
+  const std::vector<std::byte> image = ImageBuilder{}.build();
+
+  // Then
+  const std::span<const std::byte> integrity = block_at(image, kLvidLba);
+  EXPECT_EQ(le32_at(integrity, 40), 16U);
+  EXPECT_EQ(le32_at(integrity, 44), 1U);
+}
+
+// TU-22-85
+TEST(ImageBuilderTest, WritesTheGivenNextUniqueId) {
+  // When
+  const std::vector<std::byte> image = ImageBuilder{}.with_next_unique_id(17).build();
+
+  // Then
+  const std::span<const std::byte> integrity = block_at(image, kLvidLba);
+  EXPECT_EQ(le32_at(integrity, 40), 17U);
+  EXPECT_EQ(le32_at(integrity, 44), 0U);
+}
+
+// TU-22-81
+TEST(ImageBuilderTest, PlacesTheSpaceBitmaps) {
+  constexpr std::uint16_t kSpaceBitmapTagId = 264;
+  constexpr std::uint16_t kFileEntryTagId = 261;
+  constexpr std::size_t kAllocationDescriptorsOffset = 176;
+  const std::vector<std::byte> image = ImageBuilder{}.with_space_bitmaps().build();
+
+  const std::span<const std::byte> partition = block_at(image, ImageBuilder::main_vds_lba_of(2));
+  EXPECT_EQ(le32_at(partition, 68), kSpaceBitmapLba - kPartitionStartLba);
+  const std::span<const std::byte> bitmap = block_at(image, kSpaceBitmapLba);
+  EXPECT_EQ(le16_at(bitmap, 0), kSpaceBitmapTagId);
+  EXPECT_EQ(le32_at(partition, 64), 24U + le32_at(bitmap, 20));
+
+  const std::span<const std::byte> metadata_map = partition_maps_of(image).subspan(6);
+  EXPECT_EQ(le32_at(metadata_map, kMetadataBitmapFileLocationOffset),
+            kMetadataBitmapFileIcbLba - kPartitionStartLba);
+  const std::span<const std::byte> entry = block_at(image, kMetadataBitmapFileIcbLba);
+  EXPECT_EQ(le16_at(entry, 0), kFileEntryTagId);
+  EXPECT_EQ(le32_at(entry, kAllocationDescriptorsOffset + 4),
+            kMetadataBitmapLba - kPartitionStartLba);
+  EXPECT_EQ(le16_at(block_at(image, kMetadataBitmapLba), 0), kSpaceBitmapTagId);
+}
+
+// TU-22-89
+TEST(ImageBuilderTest, ClearsTheDuplicateMetadataFlagWithSpaceBitmaps) {
+  constexpr std::size_t kFlagsOffset = 58;
+  const std::vector<std::byte> plain = ImageBuilder{}.build();
+  const std::vector<std::byte> writable = ImageBuilder{}.with_space_bitmaps().build();
+
+  EXPECT_EQ(std::to_integer<unsigned>(partition_maps_of(plain).subspan(6)[kFlagsOffset]) & 1U, 1U);
+  EXPECT_EQ(std::to_integer<unsigned>(partition_maps_of(writable).subspan(6)[kFlagsOffset]) & 1U,
+            0U);
+}
+
+// TU-22-90
+TEST(ImageBuilderTest, PlacesTheRequestedContentInTheRegularFileEntry) {
+  // Given
+  const std::string content(1000, 'A');
+
+  // When
+  const std::vector<std::byte> image = ImageBuilder{}.with_regular_file_content(content).build();
+
+  // Then
+  const std::span<const std::byte> entry = block_at(image, kRegularFileIcbLba);
+  constexpr std::size_t kInformationLengthOffset = 56;
+  EXPECT_EQ(le32_at(entry, kInformationLengthOffset), content.size());
+  EXPECT_TRUE(std::ranges::equal(entry.subspan(kFileEntryVariableOffset, content.size()),
+                                 std::as_bytes(std::span{content})));
+}
+
 }  // namespace
-}  // namespace blurayfs::image
+}  // namespace rurifs::image

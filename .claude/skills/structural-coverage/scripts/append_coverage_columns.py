@@ -19,7 +19,7 @@ Region Coverage はそのまま RC(リージョン網羅)の指標として使�
 BC・MC/DC とも「-」を表示して未計測であることを示す。
 
 使い方:
-    llvm-cov-20 show ... --show-branches=count --show-mcdc <srcファイル...> \
+    llvm-cov show ... --show-branches=count --show-mcdc <srcファイル...> \
       | append_coverage_columns.py <index.html> [計測対象が1件のときのファイルパス]
 
 解析処理は parse_coverage.py を import して共有する(check_structural_coverage.sh と

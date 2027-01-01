@@ -1,5 +1,5 @@
-#ifndef BLURAYFS_TESTS_INTEGRATION_DUMP_DUMP_FIXTURE_HPP
-#define BLURAYFS_TESTS_INTEGRATION_DUMP_DUMP_FIXTURE_HPP
+#ifndef RURIFS_TESTS_INTEGRATION_DUMP_DUMP_FIXTURE_HPP
+#define RURIFS_TESTS_INTEGRATION_DUMP_DUMP_FIXTURE_HPP
 
 #include <unistd.h>
 
@@ -14,11 +14,11 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/device/system_calls.hpp"
-#include "blurayfs/dump/dump_cli.hpp"
-#include "blurayfs/dump/reporter.hpp"
+#include "rurifs/dump/dump_cli.hpp"
+#include "rurifs/dump/reporter.hpp"
+#include "rurifs/virtual_disc/image_device_opener.hpp"
 
-namespace blurayfs::test {
+namespace rurifs::test {
 
 [[nodiscard]] inline bool contains(std::string_view text, std::string_view needle) {
   return text.find(needle) != std::string_view::npos;
@@ -49,7 +49,7 @@ class TempImage {
   [[nodiscard]] static std::filesystem::path make_path() {
     static int counter = 0;
     ++counter;
-    std::string name = "blurayfs-integration-";
+    std::string name = "rurifs-integration-";
     name += std::to_string(static_cast<long>(::getpid()));
     name += "-";
     name += std::to_string(counter);
@@ -74,8 +74,8 @@ struct DumpOutcome {
   options.format = format;
   options.path = std::move(path);
 
-  PosixSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
   std::ostringstream out;
   std::ostringstream err;
   DumpOutcome outcome;
@@ -85,6 +85,6 @@ struct DumpOutcome {
   return outcome;
 }
 
-}  // namespace blurayfs::test
+}  // namespace rurifs::test
 
-#endif  // BLURAYFS_TESTS_INTEGRATION_DUMP_DUMP_FIXTURE_HPP
+#endif  // RURIFS_TESTS_INTEGRATION_DUMP_DUMP_FIXTURE_HPP

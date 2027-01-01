@@ -1,4 +1,4 @@
-#include "blurayfs/udf/directory_tree_builder.hpp"
+#include "rurifs/udf/directory_tree_builder.hpp"
 
 #include <gtest/gtest.h>
 #include <sys/stat.h>
@@ -18,22 +18,23 @@
 #include <variant>
 #include <vector>
 
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/optical_device.hpp"
-#include "blurayfs/device/sense_data.hpp"
-#include "blurayfs/fs/metadata_tree.hpp"
-#include "blurayfs/udf/allocation_descriptor_reader.hpp"
-#include "blurayfs/udf/descriptor.hpp"
-#include "blurayfs/udf/extended_attribute.hpp"
-#include "blurayfs/udf/partition_mapper.hpp"
-#include "blurayfs/udf/volume_probe.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/device/optical_device.hpp"
+#include "rurifs/device/sense_data.hpp"
+#include "rurifs/fs/metadata_tree.hpp"
+#include "rurifs/udf/allocation_descriptor_reader.hpp"
+#include "rurifs/udf/descriptor.hpp"
+#include "rurifs/udf/descriptor_writer.hpp"
+#include "rurifs/udf/extended_attribute.hpp"
+#include "rurifs/udf/partition_mapper.hpp"
+#include "rurifs/udf/volume_probe.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
 #include "support/image/icb_builder.hpp"
 #include "support/image/udf_unicode.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::uint64_t kDefaultTotalBlocks = 64;
@@ -249,6 +250,16 @@ bool has_truncation(const ParseFailureLog& failures, ErrorCode code) {
   return false;
 }
 
+bool has_failure_action(const ParseFailureLog& failures, std::string_view descriptor,
+                        FailureAction action) {
+  for (const ParseFailure& failure : failures.entries()) {
+    if (failure.descriptor == descriptor && failure.action == action) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool has_failure(const ParseFailureLog& failures, ErrorCode code) {
   for (const ParseFailure& failure : failures.entries()) {
     if (failure.error == code) {
@@ -388,7 +399,7 @@ TEST(DirectoryTreeBuilderTest, RecordsAttributesOfARegularFile) {
   ASSERT_NE(beta, nullptr);
   EXPECT_EQ(beta->kind, FileKind::kRegular);
   EXPECT_TRUE(beta->hidden);
-  EXPECT_EQ(beta->ino, kBetaIcbLb + 2);
+  EXPECT_EQ(beta->ino, kBetaIcbLb + 18);
 
   const Node* node = tree->node(beta->ino);
   ASSERT_NE(node, nullptr);
@@ -445,7 +456,7 @@ TEST(DirectoryTreeBuilderTest, ReadsAnExtendedFileEntryWithEmbeddedDataAndNamedS
       harness.builder->build(layout_with_file_set(kFileSetLb), failures);
   ASSERT_TRUE(built);
   const MetadataTree* tree = built.value_or_null();
-  const Node* node = tree->node(kGammaIcbLb + 2);
+  const Node* node = tree->node(kGammaIcbLb + 18);
   ASSERT_NE(node, nullptr);
   EXPECT_EQ(node->attr().kind, FileKind::kRegular);
   EXPECT_TRUE(node->has_named_streams());
@@ -454,6 +465,148 @@ TEST(DirectoryTreeBuilderTest, ReadsAnExtendedFileEntryWithEmbeddedDataAndNamedS
   const auto* embedded = std::get_if<EmbeddedData>(&node->content());
   ASSERT_NE(embedded, nullptr);
   EXPECT_EQ(embedded->size(), 10U);
+}
+
+constexpr std::uint32_t kLongContentLb = 12;
+constexpr std::size_t kLongContentNames = 300;
+
+std::vector<std::byte> content_with_names(std::uint32_t first_block, std::size_t names) {
+  std::vector<std::byte> content;
+  append(content, parent_fid(first_block, kRootIcbLb));
+  for (std::size_t index = 0; index < names; ++index) {
+    const auto block = first_block + static_cast<std::uint32_t>(content.size() / kLogicalBlockSize);
+    append(content, named_fid(block, std::string(200, 'n') + std::to_string(index), kBetaIcbLb));
+  }
+  return content;
+}
+
+std::vector<std::byte> image_with_long_root_content() {
+  const std::vector<std::byte> content = content_with_names(kLongContentLb, kLongContentNames);
+  std::vector<std::byte> image = standard_image();
+  place(image, kLongContentLb, content);
+  place(image, kRootIcbLb, directory_entry(kRootIcbLb, kLongContentLb, content.size()));
+  return image;
+}
+
+// TU-36-92
+TEST(DirectoryTreeBuilderTest, ReadsADirectoryExtentLongerThanAChunk) {
+  // Given
+  Harness harness(image_with_long_root_content());
+  ASSERT_TRUE(harness.refreshed);
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  ASSERT_TRUE(built);
+  EXPECT_EQ(built.value_or_null()->root()->children().size(), kLongContentNames);
+  EXPECT_TRUE(failures.entries().empty());
+}
+
+// TU-36-93
+TEST(DirectoryTreeBuilderTest, StopsWhenTheRestOfALongDirectoryExtentIsNotRecorded) {
+  // Given
+  Harness harness(image_with_long_root_content(), kDefaultTotalBlocks, kLastRecorded);
+  ASSERT_TRUE(harness.refreshed);
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  ASSERT_TRUE(built);
+  EXPECT_TRUE(built.value_or_null()->root()->children().empty());
+  EXPECT_TRUE(has_truncation(failures, ErrorCode::kCorruptExtentList));
+}
+
+constexpr PartitionRef kMetadataRef = 1;
+constexpr std::uint32_t kMetadataFileIcbLb = 11;
+constexpr std::uint32_t kFirstRunLb = 30;
+constexpr std::uint32_t kSecondRunLb = 44;
+constexpr std::uint32_t kMetadataBlocks = 3;
+
+std::vector<PartitionEntry> partitions_with_metadata() {
+  const LogicalBlockAddress metadata_file_icb = lba_of(kMetadataFileIcbLb);
+  return {PartitionEntry{.reference_number = kPartitionRef,
+                         .kind = PartitionMapKind::kPhysical,
+                         .starting_location = kPartitionStart,
+                         .length_blocks = kDefaultTotalBlocks - kPartitionStart,
+                         .free_blocks = 0,
+                         .metadata_payload = std::nullopt},
+          PartitionEntry{.reference_number = kMetadataRef,
+                         .kind = PartitionMapKind::kMetadata,
+                         .starting_location = 0,
+                         .length_blocks = kMetadataBlocks,
+                         .free_blocks = 0,
+                         .metadata_payload = MetadataPartitionMapPayload{
+                             .metadata_file_icb = metadata_file_icb,
+                             .metadata_mirror_file_icb = metadata_file_icb,
+                             .metadata_bitmap_file_icb = std::nullopt,
+                             .allocation_unit_size = 1,
+                             .alignment_unit_size = 1,
+                             .duplicate_metadata_flag = false,
+                             .read_only_partition = std::nullopt}}};
+}
+
+// TU-36-94
+TEST(DirectoryTreeBuilderTest, ReadsADirectoryExtentAcrossTheRunsOfTheMetadataFile) {
+  // Given
+  constexpr std::size_t kNames = 20;
+  const std::vector<std::byte> content = content_with_names(0, kNames);
+  const std::span<const std::byte> bytes{content};
+  std::vector<std::byte> image = standard_image();
+  place(image, kFirstRunLb, bytes.first(kLogicalBlockSize));
+  place(image, kSecondRunLb, bytes.subspan(kLogicalBlockSize));
+  std::vector<std::byte> runs = image::encode_short_ad(kLogicalBlockSize, 0, kFirstRunLb);
+  append(runs, image::encode_short_ad((kMetadataBlocks - 1) * kLogicalBlockSize, 0, kSecondRunLb));
+  place(image, kMetadataFileIcbLb,
+        image::build_file_entry(
+            {.tag_location = kMetadataFileIcbLb,
+             .file_type = kFileTypeRegular,
+             .icb_flags = kAdTypeShort,
+             .information_length = std::uint64_t{kMetadataBlocks} * kLogicalBlockSize,
+             .allocation_descriptors = runs}));
+  place(image, kRootIcbLb,
+        directory_entry_with_allocation(
+            kRootIcbLb,
+            image::encode_long_ad(static_cast<std::uint32_t>(content.size()), 0, 0, kMetadataRef),
+            kAdTypeLong, content.size()));
+  Harness harness(std::move(image));
+  ASSERT_TRUE(harness.refreshed);
+  ParseFailureLog failures(16);
+  harness.partitions = PartitionMapper(partitions_with_metadata());
+  ASSERT_TRUE(harness.partitions.resolve_metadata(*harness.prefetcher, *harness.adr, failures,
+                                                  harness.logger));
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  ASSERT_TRUE(built);
+  EXPECT_EQ(built.value_or_null()->root()->children().size(), kNames);
+  EXPECT_TRUE(failures.entries().empty());
+}
+
+// TU-36-91
+TEST(DirectoryTreeBuilderTest, CountsTheBlocksOfEmbeddedDataFromItsLength) {
+  // Given
+  Harness harness(standard_image());
+  ASSERT_TRUE(harness.refreshed);
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  ASSERT_TRUE(built);
+  const Node* node = built.value_or_null()->node(kGammaIcbLb + 18);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node->attr().blocks, 1U);
 }
 
 // TU-36-07
@@ -972,6 +1125,7 @@ TEST(DirectoryTreeBuilderTest, StopsAtADirectoryExtentInAnUnknownPartition) {
   const Node* root = built.value_or_null()->root();
   ASSERT_NE(root, nullptr);
   EXPECT_TRUE(root->children().empty());
+  EXPECT_TRUE(has_failure_action(failures, "FileEntry", FailureAction::kTruncated));
 }
 
 // TU-36-26
@@ -1000,6 +1154,7 @@ TEST(DirectoryTreeBuilderTest, StopsWhenADirectoryExtentCannotBeRead) {
   const Node* root = built.value_or_null()->root();
   ASSERT_NE(root, nullptr);
   EXPECT_TRUE(root->children().empty());
+  EXPECT_TRUE(has_failure(failures, ErrorCode::kDeviceIo));
 }
 
 // TU-36-27
@@ -1022,6 +1177,7 @@ TEST(DirectoryTreeBuilderTest, StopsWhenADirectoryExtentIsNotRecorded) {
   const Node* root = built.value_or_null()->root();
   ASSERT_NE(root, nullptr);
   EXPECT_TRUE(root->children().empty());
+  EXPECT_TRUE(has_failure_action(failures, "FileEntry", FailureAction::kTruncated));
 }
 
 // TU-36-28
@@ -1564,16 +1720,6 @@ std::vector<std::byte> extent_symlink_entry(std::uint32_t content_lb, std::uint6
                                   .icb_flags = kAdTypeShort,
                                   .information_length = length,
                                   .allocation_descriptors = allocation});
-}
-
-bool has_failure_action(const ParseFailureLog& failures, std::string_view descriptor,
-                        FailureAction action) {
-  for (const ParseFailure& failure : failures.entries()) {
-    if (failure.descriptor == descriptor && failure.action == action) {
-      return true;
-    }
-  }
-  return false;
 }
 
 // TU-36-48
@@ -2786,5 +2932,816 @@ TEST(DirectoryTreeBuilderTest, AssignsTheSameInosWhenTheSameImageIsBuiltTwice) {
   EXPECT_EQ(first_gamma->ino, second_gamma->ino);
 }
 
+// TU-36-88
+TEST(DirectoryTreeBuilderTest, ReadsAnEmptyDirectoryWrittenByDescriptorWriter) {
+  // Given
+  const DescriptorTag fid_tag{.identifier = 0,
+                              .descriptor_version = 3,
+                              .serial_number = 1,
+                              .descriptor_crc = 0,
+                              .descriptor_crc_length = 0,
+                              .tag_location = kRootIcbLb};
+  FileIdentifierDescriptor parent{fid_tag};
+  parent.file_version_number = 1;
+  parent.file_characteristics = FileIdentifierDescriptor::kCharacteristicParent |
+                                FileIdentifierDescriptor::kCharacteristicDirectory;
+  parent.icb = lba_of(kRootIcbLb);
+  const Result<std::vector<std::byte>> parent_bytes = DescriptorWriter::write(parent);
+  const std::vector<std::byte>* content = parent_bytes.value_or_null();
+  ASSERT_NE(content, nullptr);
+
+  ExtendedFileEntry root{fid_tag};
+  root.icb_tag.strategy_type = 4;
+  root.icb_tag.maximum_number_of_entries = 1;
+  root.icb_tag.file_type = kFileTypeDirectory;
+  root.icb_tag.flags = kAdTypeEmbedded;
+  root.file_link_count = 1;
+  root.information_length = content->size();
+  root.object_size = content->size();
+  root.unique_id = 0;
+  root.allocation_descriptors_or_embedded_data = *content;
+  const Timestamp recorded{.type_and_timezone = 0x1000,
+                           .year = 2026,
+                           .month = 11,
+                           .day = 7,
+                           .hour = 12,
+                           .minute = 34,
+                           .second = 56,
+                           .centiseconds = 0,
+                           .hundreds_of_microseconds = 0,
+                           .microseconds = 0};
+  root.access_time = recorded;
+  root.modification_time = recorded;
+  root.creation_time = recorded;
+  root.attribute_time = recorded;
+  const Result<std::vector<std::byte>> root_bytes = DescriptorWriter::write(root);
+  ASSERT_NE(root_bytes.value_or_null(), nullptr);
+
+  DescriptorTag file_set_tag = fid_tag;
+  file_set_tag.tag_location = kFileSetLb;
+  FileSetDescriptor file_set{file_set_tag};
+  file_set.root_directory_icb = lba_of(kRootIcbLb);
+  const Result<std::vector<std::byte>> file_set_bytes = DescriptorWriter::write(file_set);
+  ASSERT_NE(file_set_bytes.value_or_null(), nullptr);
+
+  std::vector<std::byte> image = blank_image();
+  place(image, kFileSetLb, *file_set_bytes.value_or_null());
+  place(image, kRootIcbLb, *root_bytes.value_or_null());
+  Harness harness(std::move(image));
+  ASSERT_TRUE(harness.refreshed);
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  const MetadataTree* tree = built.value_or_null();
+  ASSERT_NE(tree, nullptr);
+  EXPECT_TRUE(tree->root()->children().empty());
+  EXPECT_TRUE(failures.entries().empty());
+}
+
+// TU-36-89
+TEST(DirectoryTreeBuilderTest, ReadsTheDomainIdentifierOfTheFileSet) {
+  // Given
+  constexpr std::uint8_t kSoftWriteProtect = 0x02;
+  std::vector<std::byte> image = standard_image();
+  place(image, kFileSetLb,
+        image::build_file_set_descriptor({.tag_location = kFileSetLb,
+                                          .root_icb_block = kRootIcbLb,
+                                          .root_icb_partition = kPartitionRef,
+                                          .logical_volume_identifier = "TESTVOL",
+                                          .file_set_identifier = "TESTSET",
+                                          .domain_flags = kSoftWriteProtect}));
+  Harness harness(std::move(image));
+  ASSERT_TRUE(harness.refreshed);
+
+  // When
+  const Result<FileSetInfo> result =
+      harness.builder->read_file_set(layout_with_file_set(kFileSetLb));
+
+  // Then
+  const FileSetInfo* file_set = result.value_or_null();
+  ASSERT_NE(file_set, nullptr);
+  EXPECT_EQ(file_set->domain_id.identifier_string(), "*OSTA UDF Compliant");
+  EXPECT_EQ(file_set->domain_id.suffix[2], kSoftWriteProtect);
+}
+
+struct UniqueIdFile {
+  std::string_view name;
+  std::uint32_t icb_lb = 0;
+  std::optional<std::uint64_t> unique_id{};
+  std::uint32_t fid_unique_id = 0;
+};
+
+// ルートの File Entry に FID を埋め込み、`files` の File Entry を置いたイメージ。
+std::vector<std::byte> unique_id_image(std::span<const UniqueIdFile> files,
+                                       std::optional<std::uint64_t> root_unique_id = std::nullopt) {
+  std::vector<std::byte> image = blank_image();
+  std::vector<std::byte> root_content;
+  append(root_content, parent_fid(kRootIcbLb, kRootIcbLb));
+  for (const UniqueIdFile& file : files) {
+    append(root_content, image::build_file_identifier({.tag_location = kRootIcbLb,
+                                                       .icb_block = file.icb_lb,
+                                                       .icb_partition = kPartitionRef,
+                                                       .name = file.name,
+                                                       .icb_unique_id = file.fid_unique_id}));
+    place(image, file.icb_lb,
+          image::build_file_entry({.tag_location = file.icb_lb,
+                                   .file_type = kFileTypeRegular,
+                                   .icb_flags = kAdTypeEmbedded,
+                                   .allocation_descriptors = {},
+                                   .unique_id = file.unique_id}));
+  }
+  place(image, kRootIcbLb,
+        image::build_file_entry({.tag_location = kRootIcbLb,
+                                 .file_type = kFileTypeDirectory,
+                                 .icb_flags = kAdTypeEmbedded,
+                                 .information_length = root_content.size(),
+                                 .allocation_descriptors = root_content,
+                                 .unique_id = root_unique_id}));
+  place(image, kFileSetLb,
+        image::build_file_set_descriptor({.tag_location = kFileSetLb,
+                                          .root_icb_block = kRootIcbLb,
+                                          .root_icb_partition = kPartitionRef,
+                                          .logical_volume_identifier = "TESTVOL",
+                                          .file_set_identifier = "TESTSET"}));
+  return image;
+}
+
+VolumeLayout layout_with_next_unique_id(std::uint64_t next_unique_id) {
+  VolumeLayout layout = layout_with_file_set(kFileSetLb);
+  LvidState integrity;
+  integrity.next_unique_id = next_unique_id;
+  layout.integrity = integrity;
+  return layout;
+}
+
+std::uint64_t count_failures(const ParseFailureLog& failures, ErrorCode code) {
+  std::uint64_t count = 0;
+  for (const ParseFailure& failure : failures.entries()) {
+    if (failure.error == code && failure.action == FailureAction::kContinued) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+// TU-82-01
+TEST(DirectoryTreeBuilderTest, NumbersAFileByItsUniqueIdPlusTwo) {
+  // Given
+  const std::array files{UniqueIdFile{.name = "a", .icb_lb = 5, .unique_id = 16}};
+  Harness harness(unique_id_image(files));
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  const MetadataTree* tree = built.value_or_null();
+  ASSERT_NE(tree, nullptr);
+  const DirEntry* entry = find_child(*tree->root(), "a");
+  ASSERT_NE(entry, nullptr);
+  EXPECT_EQ(entry->ino, 18U);
+}
+
+// TU-82-02
+TEST(DirectoryTreeBuilderTest, NumbersTheRootWithoutLookingAtItsUniqueId) {
+  // Given
+  Harness harness(unique_id_image({}, 99));
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  const MetadataTree* tree = built.value_or_null();
+  ASSERT_NE(tree, nullptr);
+  EXPECT_EQ(tree->root()->attr().ino, kRootIno);
+  EXPECT_EQ(failures.total(), 0U);
+}
+
+// TU-82-03
+TEST(DirectoryTreeBuilderTest, KeepsBothFilesWhenTheirUniqueIdsCollide) {
+  // Given
+  const std::array files{UniqueIdFile{.name = "a", .icb_lb = 5, .unique_id = 16},
+                         UniqueIdFile{.name = "b", .icb_lb = 6, .unique_id = 16}};
+  Harness harness(unique_id_image(files));
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  const MetadataTree* tree = built.value_or_null();
+  ASSERT_NE(tree, nullptr);
+  const DirEntry* first = find_child(*tree->root(), "a");
+  const DirEntry* second = find_child(*tree->root(), "b");
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_NE(first->ino, second->ino);
+  EXPECT_EQ(count_failures(failures, ErrorCode::kInvalidUniqueId), 1U);
+  EXPECT_EQ(failures.total(), 1U);
+}
+
+// TU-82-04
+TEST(DirectoryTreeBuilderTest, KeepsAFileWhoseUniqueIdIsZero) {
+  // Given
+  const std::array files{UniqueIdFile{.name = "a", .icb_lb = 5, .unique_id = 0}};
+  Harness harness(unique_id_image(files));
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  const MetadataTree* tree = built.value_or_null();
+  ASSERT_NE(tree, nullptr);
+  const DirEntry* entry = find_child(*tree->root(), "a");
+  ASSERT_NE(entry, nullptr);
+  EXPECT_NE(entry->ino & kSubstituteBit, 0U);
+  EXPECT_EQ(count_failures(failures, ErrorCode::kInvalidUniqueId), 1U);
+}
+
+// TU-82-05
+TEST(DirectoryTreeBuilderTest, KeepsAFileWhoseUniqueIdIsOutOfRange) {
+  // Given
+  const std::array files{UniqueIdFile{.name = "a", .icb_lb = 5, .unique_id = kSubstituteBit}};
+  Harness harness(unique_id_image(files));
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  const MetadataTree* tree = built.value_or_null();
+  ASSERT_NE(tree, nullptr);
+  const DirEntry* entry = find_child(*tree->root(), "a");
+  ASSERT_NE(entry, nullptr);
+  EXPECT_NE(entry->ino & kSubstituteBit, 0U);
+  EXPECT_EQ(count_failures(failures, ErrorCode::kInvalidUniqueId), 1U);
+}
+
+// TU-82-06
+TEST(DirectoryTreeBuilderTest, NumbersIrregularFilesTheSameOnEveryBuild) {
+  // Given
+  const std::array files{UniqueIdFile{.name = "a", .icb_lb = 5, .unique_id = 16},
+                         UniqueIdFile{.name = "b", .icb_lb = 6, .unique_id = 16},
+                         UniqueIdFile{.name = "c", .icb_lb = 7, .unique_id = 0}};
+  Harness harness(unique_id_image(files));
+  ParseFailureLog first_failures(16);
+  ParseFailureLog second_failures(16);
+
+  // When
+  const Result<MetadataTree> first =
+      harness.builder->build(layout_with_file_set(kFileSetLb), first_failures);
+  const Result<MetadataTree> second =
+      harness.builder->build(layout_with_file_set(kFileSetLb), second_failures);
+
+  // Then
+  const MetadataTree* first_tree = first.value_or_null();
+  const MetadataTree* second_tree = second.value_or_null();
+  ASSERT_NE(first_tree, nullptr);
+  ASSERT_NE(second_tree, nullptr);
+  for (const std::string_view name : {"a", "b", "c"}) {
+    const DirEntry* before = find_child(*first_tree->root(), name);
+    const DirEntry* after = find_child(*second_tree->root(), name);
+    ASSERT_NE(before, nullptr);
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(before->ino, after->ino);
+  }
+}
+
+VolumeLayout layout_left_open_by(std::string_view implementation) {
+  VolumeLayout layout = layout_with_next_unique_id(16);
+  std::ranges::copy(implementation, layout.integrity->implementation_id.identifier.begin());
+  return layout;
+}
+
+// TU-82-23
+TEST(DirectoryTreeBuilderTest, IgnoresAStaleNextUniqueIdLeftOpenByRurifs) {
+  // Given
+  const std::array files{UniqueIdFile{.name = "a", .icb_lb = 5, .unique_id = 16}};
+  Harness harness(unique_id_image(files));
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_left_open_by("*rurifs"), failures);
+
+  // Then
+  ASSERT_TRUE(built);
+  EXPECT_EQ(failures.total(), 0U);
+}
+
+// TU-82-24
+TEST(DirectoryTreeBuilderTest, RecordsAStaleNextUniqueIdLeftOpenByAnotherImplementation) {
+  // Given
+  const std::array files{UniqueIdFile{.name = "a", .icb_lb = 5, .unique_id = 16}};
+  Harness harness(unique_id_image(files));
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_left_open_by("*other"), failures);
+
+  // Then
+  ASSERT_TRUE(built);
+  EXPECT_EQ(count_failures(failures, ErrorCode::kInvalidUniqueId), 1U);
+}
+
+// TU-82-07
+TEST(DirectoryTreeBuilderTest, RecordsANextUniqueIdThatIsAlreadyInUse) {
+  // Given
+  const std::array files{UniqueIdFile{.name = "a", .icb_lb = 5, .unique_id = 16}};
+  Harness harness(unique_id_image(files));
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_next_unique_id(16), failures);
+
+  // Then
+  ASSERT_TRUE(built);
+  ASSERT_EQ(failures.total(), 1U);
+  EXPECT_EQ(failures.entries()[0].descriptor, "LogicalVolumeIntegrityDescriptor");
+  EXPECT_EQ(failures.entries()[0].error, ErrorCode::kInvalidUniqueId);
+  EXPECT_EQ(failures.entries()[0].action, FailureAction::kContinued);
+}
+
+// TU-82-08
+TEST(DirectoryTreeBuilderTest, AcceptsANextUniqueIdAboveEveryUniqueId) {
+  // Given
+  const std::array files{UniqueIdFile{.name = "a", .icb_lb = 5, .unique_id = 16}};
+  Harness harness(unique_id_image(files));
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_next_unique_id(17), failures);
+
+  // Then
+  ASSERT_TRUE(built);
+  EXPECT_EQ(failures.total(), 0U);
+}
+
+// TU-82-09
+TEST(DirectoryTreeBuilderTest, SkipsTheNextUniqueIdCheckWithoutAnIntegrityDescriptor) {
+  // Given
+  const std::array files{UniqueIdFile{.name = "a", .icb_lb = 5, .unique_id = 16}};
+  Harness harness(unique_id_image(files));
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  ASSERT_TRUE(built);
+  EXPECT_EQ(failures.total(), 0U);
+}
+
+// TU-82-10
+TEST(DirectoryTreeBuilderTest, KeepsTheUdfUniqueIdOfAFileIdentifier) {
+  // Given
+  const std::array files{
+      UniqueIdFile{.name = "a", .icb_lb = 5, .unique_id = 16, .fid_unique_id = 0x12345678}};
+  Harness harness(unique_id_image(files));
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  const MetadataTree* tree = built.value_or_null();
+  ASSERT_NE(tree, nullptr);
+  const DirEntry* entry = find_child(*tree->root(), "a");
+  ASSERT_NE(entry, nullptr);
+  EXPECT_EQ(entry->unique_id, 0x12345678U);
+}
+
+// TU-82-11
+TEST(DirectoryTreeBuilderTest, KeepsTheIcbLocationOfEachNode) {
+  // Given
+  const std::array files{UniqueIdFile{.name = "a", .icb_lb = 5, .unique_id = 16}};
+  Harness harness(unique_id_image(files));
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  const MetadataTree* tree = built.value_or_null();
+  ASSERT_NE(tree, nullptr);
+  EXPECT_EQ(tree->root()->icb(), lba_of(kRootIcbLb));
+  const Node* node = tree->node(18);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node->icb(), lba_of(5));
+}
+
+// TU-82-12
+TEST(DirectoryTreeBuilderTest, DoesNotTreatAHardLinkAsADuplicateUniqueId) {
+  // Given
+  const std::array files{UniqueIdFile{.name = "a", .icb_lb = 5, .unique_id = 16},
+                         UniqueIdFile{.name = "b", .icb_lb = 5, .unique_id = 16}};
+  Harness harness(unique_id_image(files));
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  ASSERT_TRUE(built);
+  EXPECT_EQ(failures.total(), 0U);
+}
+
+constexpr std::uint32_t kStreamIcbLb = 11;
+constexpr std::uint32_t kStreamContentLb = 12;
+constexpr std::string_view kMappingStreamName = "*UDF Unique ID Mapping Data";
+
+// System Stream Directory を持つイメージ。`stream_entry` を System Stream Directory の ICB に置く。
+std::vector<std::byte> stream_directory_image(const std::vector<std::byte>& stream_entry,
+                                              std::uint16_t stream_partition = kPartitionRef) {
+  std::vector<std::byte> image = unique_id_image({});
+  place(image, kStreamIcbLb, stream_entry);
+  place(image, kFileSetLb,
+        image::build_file_set_descriptor({.tag_location = kFileSetLb,
+                                          .root_icb_block = kRootIcbLb,
+                                          .root_icb_partition = kPartitionRef,
+                                          .logical_volume_identifier = "TESTVOL",
+                                          .file_set_identifier = "TESTSET",
+                                          .system_stream_icb_block = kStreamIcbLb,
+                                          .system_stream_icb_partition = stream_partition}));
+  return image;
+}
+
+std::vector<std::byte> stream_content(std::uint32_t content_lb, std::string_view name) {
+  std::vector<std::byte> content;
+  append(content, parent_fid(content_lb, kStreamIcbLb));
+  append(content, named_fid(content_lb, name, 13));
+  return content;
+}
+
+void expect_one_stream_directory_failure(const ParseFailureLog& failures) {
+  ASSERT_EQ(failures.total(), 1U);
+  EXPECT_EQ(failures.entries()[0].descriptor, "SystemStreamDirectory");
+  EXPECT_EQ(failures.entries()[0].action, FailureAction::kContinued);
+}
+
+// TU-82-13
+TEST(DirectoryTreeBuilderTest, FindsNoUniqueIdMappingWithoutASystemStreamDirectory) {
+  // Given
+  Harness harness(unique_id_image({}));
+  ParseFailureLog failures(16);
+
+  // When
+  const bool found =
+      harness.builder->has_unique_id_mapping(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  EXPECT_FALSE(found);
+  EXPECT_EQ(failures.total(), 0U);
+}
+
+// TU-82-14
+TEST(DirectoryTreeBuilderTest, FindsTheUniqueIdMappingStream) {
+  // Given
+  Harness harness(stream_directory_image(
+      embedded_directory_entry(kStreamIcbLb, stream_content(kStreamIcbLb, kMappingStreamName))));
+  ParseFailureLog failures(16);
+
+  // When
+  const bool found =
+      harness.builder->has_unique_id_mapping(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  EXPECT_TRUE(found);
+}
+
+// TU-82-15
+TEST(DirectoryTreeBuilderTest, IgnoresOtherSystemStreams) {
+  // Given
+  Harness harness(stream_directory_image(embedded_directory_entry(
+      kStreamIcbLb, stream_content(kStreamIcbLb, "*UDF Non-Allocatable Space"))));
+  ParseFailureLog failures(16);
+
+  // When
+  const bool found =
+      harness.builder->has_unique_id_mapping(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  EXPECT_FALSE(found);
+  EXPECT_EQ(failures.total(), 0U);
+}
+
+// TU-82-16
+TEST(DirectoryTreeBuilderTest, RecordsASystemStreamDirectoryIcbThatIsNotAFileEntry) {
+  // Given
+  Harness harness(stream_directory_image(
+      image::build_file_set_descriptor({.tag_location = kStreamIcbLb,
+                                        .root_icb_block = kRootIcbLb,
+                                        .root_icb_partition = kPartitionRef,
+                                        .logical_volume_identifier = "TESTVOL",
+                                        .file_set_identifier = "TESTSET"})));
+  ParseFailureLog failures(16);
+
+  // When
+  const bool found =
+      harness.builder->has_unique_id_mapping(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  EXPECT_FALSE(found);
+  expect_one_stream_directory_failure(failures);
+  EXPECT_EQ(failures.entries()[0].error, ErrorCode::kUnknownDescriptor);
+}
+
+// TU-82-17
+TEST(DirectoryTreeBuilderTest, FindsTheUniqueIdMappingStreamInAnExternalExtent) {
+  // Given
+  const std::vector<std::byte> content = stream_content(kStreamContentLb, kMappingStreamName);
+  std::vector<std::byte> image =
+      stream_directory_image(directory_entry(kStreamIcbLb, kStreamContentLb, content.size()));
+  place(image, kStreamContentLb, content);
+  Harness harness(std::move(image));
+  ParseFailureLog failures(16);
+
+  // When
+  const bool found =
+      harness.builder->has_unique_id_mapping(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  EXPECT_TRUE(found);
+}
+
+// TU-82-18
+TEST(DirectoryTreeBuilderTest, RecordsAnUnrecordedSystemStreamDirectoryExtent) {
+  // Given
+  Harness harness(stream_directory_image(directory_entry(kStreamIcbLb, kUnwrittenLb, 64)),
+                  kDefaultTotalBlocks, kLastRecorded);
+  ParseFailureLog failures(16);
+
+  // When
+  const bool found =
+      harness.builder->has_unique_id_mapping(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  EXPECT_FALSE(found);
+  expect_one_stream_directory_failure(failures);
+}
+
+// TU-82-19
+TEST(DirectoryTreeBuilderTest, RecordsASystemStreamDirectoryIcbInAnUnknownPartition) {
+  // Given
+  Harness harness(stream_directory_image(
+      embedded_directory_entry(kStreamIcbLb, stream_content(kStreamIcbLb, kMappingStreamName)), 5));
+  ParseFailureLog failures(16);
+
+  // When
+  const bool found =
+      harness.builder->has_unique_id_mapping(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  EXPECT_FALSE(found);
+  expect_one_stream_directory_failure(failures);
+}
+
+// TU-82-20
+TEST(DirectoryTreeBuilderTest, RecordsASystemStreamDirectoryIcbThatCannotBeParsed) {
+  // Given
+  Harness harness(stream_directory_image(image::build_file_entry({.tag_location = kStreamIcbLb,
+                                                                  .file_type = kFileTypeDirectory,
+                                                                  .icb_flags = kAdTypeEmbedded,
+                                                                  .allocation_descriptors = {},
+                                                                  .corrupt_checksum = true})));
+  ParseFailureLog failures(16);
+
+  // When
+  const bool found =
+      harness.builder->has_unique_id_mapping(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  EXPECT_FALSE(found);
+  expect_one_stream_directory_failure(failures);
+}
+
+// TU-82-21
+TEST(DirectoryTreeBuilderTest, RecordsASystemStreamDirectoryEntryThatCannotBeParsed) {
+  // Given
+  std::vector<std::byte> content;
+  append(content, named_fid(kStreamIcbLb, "broken", 13, 0, /*corrupt_checksum=*/true));
+  append(content, named_fid(kStreamIcbLb, kMappingStreamName, 14));
+  Harness harness(stream_directory_image(embedded_directory_entry(kStreamIcbLb, content)));
+  ParseFailureLog failures(16);
+
+  // When
+  const bool found =
+      harness.builder->has_unique_id_mapping(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  EXPECT_FALSE(found);
+  expect_one_stream_directory_failure(failures);
+}
+
+// TU-82-22
+TEST(DirectoryTreeBuilderTest, RecordsAFileSetDescriptorThatCannotBeReadForTheMappingCheck) {
+  // Given
+  Harness harness(unique_id_image({}));
+  ParseFailureLog failures(16);
+
+  // When
+  const bool found =
+      harness.builder->has_unique_id_mapping(layout_with_file_set(kFileSetLb, 5), failures);
+
+  // Then
+  EXPECT_FALSE(found);
+  expect_one_stream_directory_failure(failures);
+}
+
+// TU-36-95
+TEST(DirectoryTreeBuilderTest, ReportsTheSecondNameOfASharedDirectory) {
+  std::uint64_t total_blocks = 0;
+  std::vector<std::byte> image = shared_directory_image(1, total_blocks);
+  Harness harness(std::move(image), total_blocks);
+  ASSERT_TRUE(harness.refreshed);
+  ParseFailureLog failures(16);
+
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  ASSERT_TRUE(built);
+  const std::span<const DirectoryName> names = harness.builder->second_names();
+  ASSERT_EQ(names.size(), 1U);
+  EXPECT_EQ(names.front(), (DirectoryName{.directory = kRootIno, .name = "b"}));
+}
+
+// TU-36-96
+TEST(DirectoryTreeBuilderTest, ReportsANameThatPointsToAnAncestor) {
+  std::uint64_t total_blocks = 0;
+  std::vector<std::byte> image = shared_directory_image(1, total_blocks);
+  constexpr std::uint32_t kChildLb = kRootIcbLb + 1;
+  std::vector<std::byte> root_content;
+  append(root_content,
+         named_fid(kRootIcbLb, "a", kChildLb, FileIdentifierDescriptor::kCharacteristicDirectory));
+  place(image, kRootIcbLb, embedded_directory_entry(kRootIcbLb, root_content));
+  std::vector<std::byte> child_content;
+  append(child_content,
+         named_fid(kChildLb, "up", kRootIcbLb, FileIdentifierDescriptor::kCharacteristicDirectory));
+  place(image, kChildLb, embedded_directory_entry(kChildLb, child_content));
+  Harness harness(std::move(image), total_blocks);
+  ASSERT_TRUE(harness.refreshed);
+  ParseFailureLog failures(16);
+
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  ASSERT_TRUE(built);
+  const Node* root = built.value_or_null()->root();
+  ASSERT_EQ(root->children().size(), 1U);
+  const std::span<const DirectoryName> names = harness.builder->second_names();
+  ASSERT_EQ(names.size(), 1U);
+  EXPECT_EQ(names.front(),
+            (DirectoryName{.directory = root->children().front().ino, .name = "up"}));
+  EXPECT_EQ(
+      std::ranges::count(failures.entries(), ErrorCode::kIcbCycleDetected, &ParseFailure::error),
+      1);
+}
+
+// TU-36-97
+TEST(DirectoryTreeBuilderTest, ForgetsTheSecondNamesOfThePreviousBuild) {
+  std::uint64_t total_blocks = 0;
+  std::vector<std::byte> image = shared_directory_image(2, total_blocks);
+  constexpr std::uint32_t kOtherFileSetLb = kRootIcbLb + 3;
+  place(image, kOtherFileSetLb,
+        image::build_file_set_descriptor({.tag_location = kOtherFileSetLb,
+                                          .root_icb_block = kRootIcbLb + 2,
+                                          .root_icb_partition = kPartitionRef,
+                                          .logical_volume_identifier = {},
+                                          .file_set_identifier = {}}));
+  Harness harness(std::move(image), total_blocks);
+  ASSERT_TRUE(harness.refreshed);
+  ParseFailureLog failures(16);
+  ASSERT_TRUE(harness.builder->build(layout_with_file_set(kFileSetLb), failures));
+  ASSERT_FALSE(harness.builder->second_names().empty());
+
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kOtherFileSetLb), failures);
+
+  ASSERT_TRUE(built);
+  EXPECT_TRUE(harness.builder->second_names().empty());
+}
+
+// `image` を読んで作った木の、ICB が `icb_lb` にあるノードの is_hidden。作れなければ値なし
+std::optional<bool> hidden_flag(std::vector<std::byte> image, std::uint32_t icb_lb) {
+  Harness harness(std::move(image));
+  ParseFailureLog failures(16);
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+  const MetadataTree* const tree = built.value_or_null();
+  const Node* const node = tree == nullptr ? nullptr : tree->node(icb_lb + 18);
+  return node == nullptr ? std::nullopt : std::optional{node->attr().is_hidden};
+}
+
+// TU-36-98
+TEST(DirectoryTreeBuilderTest, MarksAFileNamedWithTheExistenceBitHidden) {
+  // Given
+  std::vector<std::byte> root_content;
+  append(root_content, named_fid(kRootContentLb, "one", kBetaIcbLb,
+                                 FileIdentifierDescriptor::kCharacteristicExistence));
+
+  // When
+  const std::optional<bool> is_hidden =
+      hidden_flag(image_with_root_content(root_content), kBetaIcbLb);
+
+  // Then
+  EXPECT_EQ(is_hidden, std::optional{true});
+}
+
+// TU-36-99
+TEST(DirectoryTreeBuilderTest, DoesNotMarkAFileNamedWithoutTheExistenceBitHidden) {
+  // Given
+  std::vector<std::byte> root_content;
+  append(root_content, named_fid(kRootContentLb, "one", kBetaIcbLb));
+
+  // When
+  const std::optional<bool> is_hidden =
+      hidden_flag(image_with_root_content(root_content), kBetaIcbLb);
+
+  // Then
+  EXPECT_EQ(is_hidden, std::optional{false});
+}
+
+// TU-36-100
+TEST(DirectoryTreeBuilderTest, MarksADirectoryNamedWithTheExistenceBitHidden) {
+  // Given
+  std::vector<std::byte> root_content;
+  append(root_content, named_fid(kRootContentLb, "dir", kAlphaIcbLb,
+                                 FileIdentifierDescriptor::kCharacteristicDirectory |
+                                     FileIdentifierDescriptor::kCharacteristicExistence));
+
+  // When
+  const std::optional<bool> is_hidden =
+      hidden_flag(image_with_root_content(root_content), kAlphaIcbLb);
+
+  // Then
+  EXPECT_EQ(is_hidden, std::optional{true});
+}
+
+// TU-36-101
+TEST(DirectoryTreeBuilderTest, TakesTheExistenceBitOfTheFirstName) {
+  // Given
+  std::vector<std::byte> root_content;
+  append(root_content, named_fid(kRootContentLb, "one", kBetaIcbLb,
+                                 FileIdentifierDescriptor::kCharacteristicExistence));
+  append(root_content, named_fid(kRootContentLb, "two", kBetaIcbLb));
+
+  // When
+  const std::optional<bool> is_hidden =
+      hidden_flag(image_with_root_content(root_content), kBetaIcbLb);
+
+  // Then
+  EXPECT_EQ(is_hidden, std::optional{true});
+}
+
+// TU-36-102
+TEST(DirectoryTreeBuilderTest, IgnoresTheExistenceBitOfALaterName) {
+  // Given
+  std::vector<std::byte> root_content;
+  append(root_content, named_fid(kRootContentLb, "one", kBetaIcbLb));
+  append(root_content, named_fid(kRootContentLb, "two", kBetaIcbLb,
+                                 FileIdentifierDescriptor::kCharacteristicExistence));
+
+  // When
+  const std::optional<bool> is_hidden =
+      hidden_flag(image_with_root_content(root_content), kBetaIcbLb);
+
+  // Then
+  EXPECT_EQ(is_hidden, std::optional{false});
+}
+
+// TU-36-103
+TEST(DirectoryTreeBuilderTest, DoesNotMarkTheRootHidden) {
+  // Given
+  Harness harness(standard_image());
+  ASSERT_TRUE(harness.refreshed);
+  ParseFailureLog failures(16);
+
+  // When
+  const Result<MetadataTree> built =
+      harness.builder->build(layout_with_file_set(kFileSetLb), failures);
+
+  // Then
+  ASSERT_TRUE(built);
+  EXPECT_FALSE(built.value_or_null()->root()->attr().is_hidden);
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

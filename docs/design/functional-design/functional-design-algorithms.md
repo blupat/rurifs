@@ -20,48 +20,48 @@
 
 ### 1. inode 番号の算出 (F-09)
 
-**目的**: ICB のディスク上の位置から、再マウントをまたいで安定した inode 番号を決定的に得る。
+**目的**: File Entry の UniqueID から、再マウントしても、File Entry を別の位置へ書き直しても変わらない inode 番号を得る。
 
 **制約**:
 - FUSE はルートの inode 番号を `FUSE_ROOT_ID`(= 1)に固定する
 - ハードリンク(同一 ICB を指す複数の FID)は同一の番号でなければならない (F-02)
-- P1 の `create(2)` では ICB が未確定のため、暫定番号の余地が必要 (F-20 / F-32)
+- BD-RE への記録は、書き換えた File Entry を新しい ECC ブロックへ書く。ICB の位置は書き換えのたびに変わるため、番号の元にできない
+
+**UniqueID の性質**: UDF は、ファイル・ディレクトリを作るたびに LVID の Next UniqueID の値を File Entry の UniqueID に入れ、
+Next UniqueID を増やすと定めている。Next UniqueID は 16 から始まり、64 ビットの値として同じ値を 2 度振らない。
+0 はルートと System Stream Directory が使い、1〜15 は予約されている。消したファイルの値は再利用しない（異常終了の後を除く。下の「新しいファイルの番号」）。
 
 **計算ロジック**:
 
-```
-ino_raw = (partition_reference_number << 32) | logical_block_number
-```
+| File Entry | inode 番号 |
+|---|---|
+| ルートディレクトリ（FSD の Root Directory ICB が指す） | `kRootIno`（1）。UniqueID を見ない |
+| UniqueID が 0 でなく、2^63 − 2 より小さく、まだ使われていない | `UniqueID + 2`。0（無効）と 1（ルート）を避ける |
+| それ以外（0・2^63 − 2 以上・重複） | `kSubstituteBit`（`Ino{1} << 63`）に、走査で現れた順の通し番号を足した値 |
 
-Partition Reference Number は 16 bit、Logical Block Number は 32 bit であり、48 bit に収まる。
-上位 16 bit のうち最上位 1 bit は P1 の暫定番号域として予約する。
+UniqueID から決めた番号は 2^63 より小さく、代わりの番号は最上位ビットが立つので、両者は重ならない。
+代わりの番号は走査の順で決まる。走査はディレクトリの FID をディスク上の並びの順に辿るため、同じディスクなら再マウントしても同じ番号になる。
 
-```cpp
-Ino InodeAllocator::from_icb(const LogicalBlockAddress& addr) {
-    if (addr.logical_block_number == root_addr_.logical_block_number &&
-        addr.partition_reference_number == root_addr_.partition_reference_number) {
-        return kRootIno;
-    }
+規則に合わない UniqueID（表の「それ以外」）は、`kInvalidUniqueId`・`kContinued` の解析の失敗として記録する。
+記録があるディスクは記録できない（functional-design-fuse.md「MountLifecycle」の「読み書きできるマウント」）ので、
+代わりの番号を持つファイルの File Entry を書き直すことは無い。
 
-    const Ino raw = (static_cast<Ino>(addr.partition_reference_number) << 32)
-                  |  static_cast<Ino>(addr.logical_block_number);
+**ハードリンクと循環**: 番号は File Entry を読むまで決まらないため、構築済みかどうかは ICB の位置で見分ける
+（functional-design-udf-tree.md「DirectoryTreeBuilder」）。
 
-    // 0 (無効) と 1 (ルート) を避けるため 2 を加算する。
-    // partition_reference_number は 16 bit、raw の上位 16 bit は常に 0 のため
-    // kProvisionalBit (bit 63) と衝突せず、加算がオーバーフローしない
-    return raw + 2;
-}
-```
+**Next UniqueID の確認**: 走査で見た UniqueID の最大値が LVID の Next UniqueID 以上なら、次に作るファイルの番号が既存のファイルと
+重なりうる。`kInvalidUniqueId`・`kContinued` で記録する。
+ただし LVID が Open で Implementation Identifier が `*rurifs` なら確かめない。rurifs は LVID をマウントの最初の記録とアンマウントでしか書かず、異常終了すると Next UniqueID が古いまま残るためである。
 
-**検証**:
-- **`reserve_root()` を持たない**。ルート ICB の位置はコンストラクタ引数で受け取り、
-  未設定の `InodeAllocator` が存在しない形にする。呼ぶ順序の約束が生まれないため、
-  順序違反を実行時に検査する必要がない（[architecture.md](../architecture.md) A-22）
-- ルート ICB 以外が `kRootIno` を返すことはない(`raw + 2 >= 2`)
+**NFS のファイルハンドル**: UniqueID は再利用されないので、generation は固定の値のままにする（異常終了の後に再び振る場合は下の「新しいファイルの番号」）。
 
-**P1 での拡張**: `allocate_provisional()` は `kProvisionalBit | counter++` を返す。
-フラッシュ時に ICB が確定した時点で確定番号へ差し替え、
-`fuse_lowlevel_notify_inval_entry()` でカーネルへ通知する。
+**新しいファイルの番号**: `create(2)` などでファイルを作るときは、Next UniqueID の値を UniqueID に使い、Next UniqueID を増やす。
+番号は作った時点で決まり、記録の前後で変わらない。記録に失敗して使わなかった値は捨てる。
+増やすときは、下位 32 ビットが FFFFFFFFh なら上位 32 ビットを 1 増やして下位 32 ビットを 16 にし、そうでなければ 1 を足す（UDF の Next UniqueID の規則）。
+マウントで最初に振る値は、LVID の Next UniqueID、木にある UniqueID の最大値 + 1、16 の最大である。下位 32 ビットが 16 より小さければ 16 にする。
+異常終了の後は、最初の記録より後に作って消したファイルの値と、`link(2)` で足した名前の値（木の最大値に入らない）を、再び振ることがある。このとき NFS のファイルハンドルは別のファイルを指しうる。
+`link(2)` で名前を足すときも値を 1 つ振り、下位 32 ビットを新しい File Identifier Descriptor の UDF Unique ID にする。改名・移動では File Identifier Descriptor の値を変えない。
+振ると inode 番号が `kSubstituteBit` 以上になる値は振らず、作る操作を `ENOSPC` で失敗させる（代わりの番号と重ねないため）。
 
 ---
 
@@ -145,20 +145,36 @@ Blank Check を受ける経路（ステップ5）へ委ねる。
 
 ```cpp
 Result<ChunkStore> MetadataPrefetcher::load(std::span<const Chunk> chunks) {
+    ChunkStore store;
+    std::vector<Pending> pending;   // チャンク、読んだ内容、キャッシュに無かった範囲
+    for (const Chunk& chunk : chunks) {
+        // 未記録部分はここで確保したゼロがそのまま残る。ゼロを書く処理を別に持たない
+        std::vector<std::byte> bytes(chunk.byte_length(), std::byte{0});
+        std::vector<Chunk> missing = copy_held(chunk, bytes);   // キャッシュにある分をコピーする
+        if (missing.empty()) {
+            store.insert(chunk, std::move(bytes));
+            continue;
+        }
+        pending.push_back({chunk, std::move(bytes), std::move(missing)});
+    }
+    if (pending.empty()) return store;   // すべてキャッシュにあれば、装置を読まない
+
     // コマンド列は 1 つに保つ。チャンクごとにセッションを取ると、
     // その隙間に他の要求が割り込み、シークが増える (F-20)
     DeviceSession session = lock_.begin_session("metadata-prefetch");
-
-    ChunkStore store;
-    for (const Chunk& chunk : chunks) {
-        // 未記録部分はここで確保したゼロがそのまま残る。ゼロを書く処理を別に持たない
-        std::vector<std::byte> buffer(chunk.byte_length(), std::byte{0});
-        const Result<void> read = read_chunk(session, chunk, buffer);
-        const Error* failure = read.error_if_failed();
-        if (failure != nullptr) {
-            return *failure;
+    for (Pending& request : pending) {
+        fill_missing(session, request.missing);   // キャッシュの対象なら、まとめて読んでキャッシュに入れる
+        for (const Chunk& run : request.missing) {
+            // それでもキャッシュに無い分だけを、装置から直接読む
+            for (const Chunk& unread : copy_held(run, /* run の範囲 */)) {
+                const Result<void> read = read_chunk(session, unread, /* unread の範囲 */);
+                const Error* failure = read.error_if_failed();
+                if (failure != nullptr) {
+                    return *failure;
+                }
+            }
         }
-        store.insert(chunk, std::move(buffer));
+        store.insert(request.chunk, std::move(request.bytes));
     }
     return store;
 }
@@ -229,70 +245,107 @@ KPI に出なくなる。内訳は `retries` カウンタで別途確認でき�
 
 この水準は、ステップ2 の隙間吸収により発行回数が理想値へ近づくこと、および
 ステップ5 の読み直しが例外的にしか起きないことで満たす。
-統計は `blurayfs-dump` の JSON 出力と `blurayfs` のデバッグログの両方へ出し、実測で確認する。
+統計は `rurifs-dump` の JSON 出力に出し、実測で確認する。
 
 ---
 
 ### 3. 読み出し要求の区間分割と合成 (F-20 / F-26)
 
 **目的**: 1 回の `read(2)` を、取得元の異なる複数の区間の合成として組み立てる。
-P0 では取得元が物理層とゼロ埋めのみだが、P1 で dirty 層が先頭に加わっても
-`split()` の戻り値の構造だけが変わり、呼び出し側は変わらない。
+取得元は dirty 層・embedded data・物理層・ゼロ埋めの 4 つで、dirty 層を先に引き、dirty 層に無い範囲だけをディスクの区間にする。
 
 ```cpp
 Result<std::vector<FileSystem::Segment>>
-FileSystem::split(const Node& node, std::uint64_t offset, std::uint64_t size) const {
+FileSystem::split(const Node& node, std::uint64_t offset, std::uint64_t size,
+                  const DirtyLayer::View& view) const {
     std::vector<Segment> segments;
 
-    const auto* embedded = std::get_if<EmbeddedData>(&node.content());
-    const std::uint64_t limit = readable_length(node, embedded);
-
-    // ファイル末尾でクリップする (F-26: 末尾を越える読み出しは 0 バイト)。
+    // 論理的なサイズでクリップする (F-26: 末尾を越える読み出しは 0 バイト)。
     // `offset + size` を先に計算すると、大きな size で桁があふれる
+    const std::uint64_t limit = std::max(readable_length(node, std::get_if<EmbeddedData>(&node.content())), view.end);
     if (offset >= limit) return segments;
     const std::uint64_t end = offset + std::min<std::uint64_t>(size, limit - offset);
 
-    // Allocation Descriptor を解決できなかった範囲への要求は失敗とする (F-02)。
-    // 前半が読める限り前半は返す (`read_file` の仕様)
-    if (offset >= node.covered_length()) return Error{ErrorCode::kCorruptExtentList};
+    // dirty 層の区間（昇順・重ならない）を kDirty にし、間をディスクの区間にする。
+    // Allocation Descriptor を解決できた範囲が途中で終われば、そこで積むのをやめる (F-02)
+    std::uint64_t cursor = offset;
+    bool is_complete = true;
+    for (const DirtyLayer::Piece& piece : view.pieces) {
+        if (piece.offset > cursor) {
+            const Result<bool> done = split_disk(node, cursor, piece.offset, segments);
+            if (done.error_if_failed() != nullptr) return *done.error_if_failed();
+            is_complete = *done.value_or_null();
+        }
+        if (!is_complete) break;
+        segments.push_back({piece.offset, piece.bytes.size(), SegmentSource::kDirty, {}, 0,
+                            piece.bytes});
+        cursor = piece.offset + piece.bytes.size();
+    }
+    if (is_complete && cursor < end) {
+        const Result<bool> done = split_disk(node, cursor, end, segments);
+        if (done.error_if_failed() != nullptr) return *done.error_if_failed();
+        is_complete = *done.value_or_null();
+    }
+    // 解決できなかった範囲から始まる要求は失敗とする。前半が読める限り前半は返す (F-02)
+    if (!is_complete && segments.empty()) return Error{ErrorCode::kCorruptExtentList};
+    return segments;
+}
 
-    // --- P1 ではここに dirty 層の区間抽出が入る (F-26) ---
-    // dirty_layer_.collect(node.attr().ino, offset, end, segments);
-    // 残った穴だけを以下の物理解決へ回す
+// dirty 層に無い範囲 [begin, end) をディスクの区間にする。
+// 範囲の最後まで区間にできたら true、解決できた範囲が途中で終われば false
+Result<bool> FileSystem::split_disk(const Node& node, std::uint64_t begin, std::uint64_t end,
+                                    std::vector<Segment>& segments) const {
+    const auto* embedded = std::get_if<EmbeddedData>(&node.content());
+    const std::uint64_t node_limit = readable_length(node, embedded);
+    const std::uint64_t disk_end = std::min(end, node_limit);
 
-    // embedded data (immediate allocation) は 1 区間で終わる。実体のバイト列をそのまま持たせる
-    if (embedded != nullptr) {
-        const std::span<const std::byte> whole{*embedded};
-        segments.push_back({offset, end - offset, SegmentSource::kEmbedded, {}, 0,
-                            whole.subspan(offset, end - offset)});
-        return segments;
+    if (begin < disk_end) {
+        // Allocation Descriptor を解決できた範囲より先は区間にしない (F-02)
+        const std::uint64_t covered_end = std::min(disk_end, node.covered_length());
+        if (begin >= covered_end) return false;
+
+        if (embedded != nullptr) {
+            // embedded data (immediate allocation) は 1 区間。実体のバイト列をそのまま持たせる
+            segments.push_back({begin, covered_end - begin, SegmentSource::kEmbedded, {}, 0,
+                                std::span<const std::byte>{*embedded}.subspan(begin, covered_end - begin)});
+        } else if (const auto* extents = std::get_if<std::vector<FileExtent>>(&node.content())) {
+            const Result<void> done = split_extents(*extents, begin, covered_end, segments);
+            if (done.error_if_failed() != nullptr) return *done.error_if_failed();
+        }
+        // シンボリックリンクは read(2) の対象ではない
+        if (covered_end < disk_end) return false;
     }
 
-    const auto* extents = std::get_if<std::vector<FileExtent>>(&node.content());
-    // シンボリックリンクは read(2) の対象ではない
-    if (extents == nullptr) return segments;
+    // ノードの末尾と dirty 範囲の末尾の間（末尾を越えて書いたときの穴）はゼロ
+    const std::uint64_t zero_begin = std::max(begin, node_limit);
+    if (zero_begin < end) {
+        segments.push_back({zero_begin, end - zero_begin, SegmentSource::kZeroFill, {}, 0, {}});
+    }
+    return true;
+}
 
-    std::uint64_t expected = offset;
-    for (const FileExtent& ext : *extents) {
-        const std::uint64_t begin = std::max(offset, ext.file_offset);
-        const std::uint64_t stop  = std::min(end, ext.file_offset + ext.length);
-        if (begin >= stop) continue;
-        if (begin != expected) return Error{ErrorCode::kCorruptExtentList};
+// エクステントの列から [begin, end) の区間を積む
+Result<void> FileSystem::split_extents(std::span<const FileExtent> extents, std::uint64_t begin,
+                                       std::uint64_t end, std::vector<Segment>& segments) {
+    std::uint64_t expected = begin;
+    for (const FileExtent& ext : extents) {
+        const std::uint64_t from = std::max(begin, ext.file_offset);
+        const std::uint64_t stop = std::min(end, ext.file_offset + ext.length);
+        if (from >= stop) continue;
+        if (from != expected) return Error{ErrorCode::kCorruptExtentList};
         expected = stop;
 
         // ゼロ埋めの判定は ExtentKind だけで決まる。
         // RecordedRangeMap を参照しない (F-02 の層の分離)
         const bool recorded = (ext.kind == ExtentKind::kRecorded);
-        const std::uint64_t delta = begin - ext.file_offset;
+        const std::uint64_t delta = from - ext.file_offset;
         LogicalBlockAddress location = ext.location;
-        location.logical_block_number +=
-            static_cast<std::uint32_t>(delta / kLogicalBlockSize);
-        segments.push_back({begin, stop - begin,
+        location.logical_block_number += static_cast<std::uint32_t>(delta / kLogicalBlockSize);
+        segments.push_back({from, stop - from,
                             recorded ? SegmentSource::kPhysical : SegmentSource::kZeroFill,
-                            location,
-                            static_cast<std::uint32_t>(delta % kLogicalBlockSize), {}});
+                            location, static_cast<std::uint32_t>(delta % kLogicalBlockSize), {}});
     }
-    return segments;
+    return {};
 }
 ```
 
@@ -303,7 +356,7 @@ FileSystem::split(const Node& node, std::uint64_t offset, std::uint64_t size) co
   （[architecture.md](../architecture.md) A-22）
 - ECC ブロック境界をまたぐ区間は `read_block` の呼び出しが複数回に分かれるが、
   区間としては 1 つのままとする(取得元が同じであるため)
-- **`split()` は `RecordedRangeMap` を参照しない**。ゼロ埋めするかどうかは
+- **`split()` は `RecordedRangeMap` を参照しない**。ディスクの範囲をゼロで埋めるかどうかは
   `ExtentKind` だけで決まる。「Allocation Descriptor が種別 0 と宣言している以上、
   読めなければそれは構造的な破損である」という判断をこの層で完結させ、
   物理的な記録状態をここへ持ち込まない (F-02)
@@ -311,8 +364,9 @@ FileSystem::split(const Node& node, std::uint64_t offset, std::uint64_t size) co
   (`LogicalBlockAddress`) とブロック内オフセットを持ち、物理 LBA への変換は
   読み出しの直前に `resolve_lba()` が `PartitionMapper` へ委ねる。
   Metadata Partition の partition mapping を区間の生成時に固定しないためである
-- **embedded data の区間はバイト列そのものを持つ** (`Segment::embedded`)。
-  取得元がノードの中にあり、装置を読む経路を通らない
+- **embedded data と dirty 層の区間はバイト列そのものを持つ** (`Segment::bytes`)。
+  取得元が RAM にあり、装置を読む経路を通らない。dirty 層の区間は`read_file()`が写し取った`View`を指し、埋め終わるまで生きている
+- **dirty 層は、区間を作る前に 1 回だけ写し取る**（`DirtyLayer::collect()`）。ロックを持つ範囲は functional-design-fs.md「FileSystem」の設計上の要点が定める
 - 読み出せる長さは Information Length と embedded data の実体長の小さい方とする。
   実体が申告より短い媒体があるためである
 
@@ -320,61 +374,47 @@ FileSystem::split(const Node& node, std::uint64_t offset, std::uint64_t size) co
 
 ### 4. 疎ファイルの位置検出 (`lseek`) (F-02)
 
-`SEEK_HOLE` / `SEEK_DATA` を `FileExtent` 列の走査だけで解決する。
+`SEEK_HOLE` / `SEEK_DATA` を、dirty の区間とノードの `FileExtent` 列だけを見て解決する。
 **ディスク I/O を発行しない**ため、`BlockCache` にも `RecordedRangeMap` にも触れない。
 
-```cpp
-Result<std::uint64_t>
-FileSystem::lseek(const Snapshot& snap, Ino ino,
-                  std::uint64_t offset, SeekTarget target) const {
-    const Node* node = snap.node(ino);
-    if (node == nullptr) return Error{ErrorCode::kNotFound};
-
-    const std::uint64_t size = node->attr().size;
-    // 末尾以降は常に「その位置に何も無い」
-    if (offset >= size) return Error{ErrorCode::kNoDataAtOffset};
-
-    const bool want_hole = (target == SeekTarget::kHole);
-
-    const auto* extents = std::get_if<std::vector<FileExtent>>(&node->content());
-    // embedded data は全体がデータであり、穴はファイル末尾だけである。
-    // シンボリックリンクは lseek(2) の対象ではない
-    if (extents == nullptr) return seek_without_extents(*node, offset, size, want_hole);
-
-    for (const FileExtent& ext : *extents) {
-        if (ext.file_offset + ext.length <= offset) continue;
-        if (is_hole(ext.kind) == want_hole) {
-            // 既に目的の領域にいるなら offset 自身を返す
-            return std::max(offset, ext.file_offset);
-        }
-    }
-
-    // 解決できなかった範囲 [covered_length, size) は「データ」として報告する。
-    // 穴と報告すると cp --sparse がデータの欠落を検知できなくなる。
-    // (read(2) は失敗を返すため、いずれにせよ複製は失敗する)
-    if (node->covered_length() < size) {
-        if (want_hole) return Error{ErrorCode::kNoDataAtOffset};
-        return std::max(offset, node->covered_length());
-    }
-
-    // ファイル末尾は常に穴である
-    if (want_hole) return size;
-    return Error{ErrorCode::kNoDataAtOffset};
-}
+```mermaid
+flowchart TD
+  S["offset から始める"] --> N["next_range(): 位置を含むか後ろの最初の dirty の区間と、<br/>同じロックの中のスナップショットを取る"]
+  N --> Z{"位置がサイズ以上?<br/>（サイズはノードのサイズと dirty 範囲の末尾の大きいほう）"}
+  Z -- はい --> H{"kHole を探していて、<br/>offset から進んだ?"}
+  H -- はい --> E["サイズを返す"]
+  H -- いいえ --> X["kNoDataAtOffset"]
+  Z -- いいえ --> D{"位置が dirty の区間の中?"}
+  D -- はい --> K["データ。区間の終わりまで"]
+  D -- いいえ --> M["ノードの種別（下の表）。<br/>終わりは、次の dirty の区間の手前まで"]
+  K --> W{"探している種別?"}
+  M --> W
+  W -- はい --> R["位置を返す"]
+  W -- いいえ --> P["その終わりへ進む"] --> N
 ```
 
+ノードの種別（`disk_region()`）:
+
+| 位置 | 種別 | 終わり |
+|---|---|---|
+| ノードのサイズ以上 | 穴 | 限りなし |
+| embedded data のファイル | データ | ノードのサイズ |
+| エクステントの中 | 種別 0 はデータ、種別 1・2 は穴 | エクステントの終わり |
+| 最後のエクステントより後ろで `covered_length` より前 | 穴 | `covered_length` |
+| `covered_length` 以降 | データ | ノードのサイズ |
+
 **設計上の要点**:
+- **dirty の区間はデータとして報告する**。穴と報告すると、書いた直後のファイルを `cp` や `mv` が読まずに写し、中身がゼロになる
 - **種別 1 (`kNotRecorded`) と種別 2 (`kNotAllocated`) の双方を穴として報告する**。
   どちらもディスクを読まずにゼロを返す範囲であり、利用者から見て区別する意味がない
 - 穴の定義は POSIX 上「実装依存」であり、**全体をデータとして報告することも常に正当**である。
   したがって Allocation Descriptor を解決できなかった範囲 `[covered_length, size)` は
   **安全側に倒して「データ」として報告する**。穴と報告すると、
   `cp --sparse` が読めない範囲を「空だから飛ばしてよい」と誤認しうる
-- ファイル末尾は常に穴である。末尾がデータであっても `SEEK_HOLE` は `size` を返す
-- Allocation Descriptor を持たないノード（immediate allocation のファイルとシンボリックリンク）は
-  `seek_without_extents()` が受け持つ。embedded data は全体がデータであり穴は末尾だけ、
-  シンボリックリンクは `lseek(2)` の対象ではないため `kNoDataAtOffset` を返す
-- この関数は `Snapshot` のみを参照し、ロックを取らない (F-20)
+- ファイル末尾は常に穴である。末尾がデータであっても、解決できなかった範囲であっても、`SEEK_HOLE` は `size` を返す
+- シンボリックリンクは `lseek(2)` の対象ではないため `kNoDataAtOffset` を返す
+- 位置を進めるたびに `next_range()` を呼び直す。どの位置の答えも、その時点の dirty 層とバージョンの組に基づく。
+  ロックは `next_range()` の中だけで持ち、次の位置へ進む間は持たない (F-20)
 
 ---
 
@@ -384,7 +424,7 @@ FileSystem::lseek(const Snapshot& snap, Ino ino,
 
 ```cpp
 Result<DescriptorTag> DescriptorFactory::verify_tag(std::span<const std::byte> raw,
-                                                    Lba expected_lba) const {
+                                                    Lba expected_lba) {
     if (raw.size() < 16) return Error{ErrorCode::kTruncatedDescriptor};
 
     ByteReader r{raw};
@@ -417,6 +457,11 @@ Result<DescriptorTag> DescriptorFactory::verify_tag(std::span<const std::byte> r
 
     // Tag Location の照合: descriptor が本来あるべき位置にあるか
     if (tag.tag_location != expected_lba) return Error{ErrorCode::kTagLocationMismatch};
+
+    // Descriptor Version は 2 か 3 だけを受け入れる
+    if (tag.descriptor_version < 2 || tag.descriptor_version > 3) {
+        return Error{ErrorCode::kUnsupportedFormat};
+    }
 
     return tag;
 }
@@ -489,30 +534,58 @@ Result<std::string> decode_pathname(std::span<const std::byte> raw) {
 
 ### 7. `user.DOSATTRIB` の合成 (F-16)
 
-**目的**: UDF ネイティブ欄から DOS 属性を合成し、Samba 経由の Windows クライアントへ
-自然に見せる。
+**目的**: UDF に記録された隠し属性と作成日時を、Samba を通して Windows に伝える。Samba は、ファイルごとに
+xattr `user.DOSATTRIB` を `getxattr(2)` で読み、DOS 属性と作成日時を得る。
 
-**合成規則**:
+**合成規則**: 通常のファイルとディレクトリだけを合成する。ほかの種類は `ENODATA` を返す。
 
-| DOS 属性ビット | 値 | 合成元 |
+| DOS 属性ビット・日時 | 値 | 合成元 |
 |----------------|----|--------|
-| `FILE_ATTRIBUTE_READONLY` (0x01) | 常に 1 | MVP は読み取り専用マウント (F-01) |
-| `FILE_ATTRIBUTE_HIDDEN` (0x02) | File Characteristics の**存在ビット** | File Identifier Descriptor の File Characteristics |
+| `FILE_ATTRIBUTE_READONLY` (0x01) | 常に 0 | 無し（下の「読み取り専用を 0 にする理由」） |
+| `FILE_ATTRIBUTE_HIDDEN` (0x02) | File Characteristics の**Existence ビット** | File Identifier Descriptor の File Characteristics |
 | `FILE_ATTRIBUTE_SYSTEM` (0x04) | 常に 0 | UDF に対応する概念がない |
 | `FILE_ATTRIBUTE_DIRECTORY` (0x10) | `FileKind::kDirectory` | ICB Tag File Type = 4 |
-| `FILE_ATTRIBUTE_ARCHIVE` (0x20) | 常に 0 | 同上 |
+| `FILE_ATTRIBUTE_ARCHIVE` (0x20) | 常に 0 | UDF に対応する概念がない |
 | 作成日時 | Extended File Entry の生成日時、なければ File Times EA、それも無ければ Attribute Time | Extended File Entry / File Times EA |
 
-**優先順位**: ディスク上に実体としての `user.DOSATTRIB` が記録されている場合はそれを返し、
-合成値で上書きしない (F-16)。`XattrView::get()` は次の順で解決する。
+作成日時は、ノードに生成日時が無い、`create_invalid` が立っている、1601-01-01 UTC より前、のどれかなら入れない。
+
+隠しかは `InodeAttr::is_hidden` から取る。入れ方と理由は functional-design-udf-tree.md「DirectoryTreeBuilder」にある。
+
+**値の並び**: Samba の版 5 の形式で、24 バイトである。整数はリトルエンディアンで書く。
+
+| 位置 | 長さ | 内容 |
+|---|---|---|
+| 0 | 1 | 空の文字列の終わり（00h） |
+| 1 | 1 | 詰め（00h） |
+| 2 | 2 | 版（5） |
+| 4 | 2 | 版（5）をもう一度 |
+| 6 | 2 | 詰め（00h） |
+| 8 | 4 | 有効な欄。DOS 属性の 0x01 と、作成日時を入れるときだけ 0x10 |
+| 12 | 4 | DOS 属性 |
+| 16 | 8 | 作成日時。1601-01-01 UTC からの 100 ナノ秒の数。入れないときは 0 |
+
+この並びは、公開されている版 5 の値の先頭と、カーネルの SMB サーバーが書く版 4 の並びから求めた。Samba がこの値を読めることを**前提**とする。
+崩れると、Windows から隠し属性と作成日時が見えない。ほかの動作には影響しない。
+
+**優先順位**: ディスクに `user.DOSATTRIB` が記録されていればそれを返し、合成した値で上書きしない (F-16)。
+`XattrView::get()` は次の順で解決する。
 
 ```
-1. 実体の Implementation Use EA (blurayfs 固有識別子) に "user.DOSATTRIB" があればそれ
+1. 記録された xattr（rurifs 固有の識別子の Implementation Use EA）に "user.DOSATTRIB" があればそれ
 2. なければ synthesize_dosattrib() の結果
 3. それも作れなければ ENODATA
 ```
 
-`listxattr` は 1 と 2 の和集合を返す(重複を除去する)。
+**設計上の要点**:
+- **合成した値は `listxattr(2)` の一覧に出さない**。一覧に出すと、拡張属性を写すコピー（`cp -a` など）が、合成した値をコピー先に記録する。
+  記録した値は合成した値より優先されるので、コピー先の作成日時が元のファイルのものになり、全ファイルに xattr の記録が増える。Samba は名前を指定して読むので、一覧には要らない
+- **`setxattr(2)`・`removexattr(2)` は、合成した値を「ある」と数えない**。記録が無いときの `XATTR_CREATE` は成功し、`XATTR_REPLACE` と削除は `ENODATA` になる。記録した値を消せば、合成した値に戻る
+- **読み取り専用を 0 にする理由**: 1 にすると、書き込みできるマウントでも、既定の設定（`delete readonly` が無効）の Samba がファイルとディレクトリの削除を拒む。
+  許可にも合わせない。Samba の既定の設定は許可から読み取り専用を決めないので、ほかのファイルシステムを共有したときと同じ見え方にする。
+  読み取り専用のマウントでは、書き込みが `EROFS` で断られるので、印が無くてもディスクは変わらない
+- **ここに書いた Samba の動作は、Samba のソースを読んで確かめた**（一次資料: `source3/smbd/dosmode.c`、`source3/smbd/file_access.c` の `can_set_delete_on_close()`、
+  `docs-xml/smbdotconf/filename/mapreadonly.xml`）。Samba を動かして確かめてはいない
 
 ---
 

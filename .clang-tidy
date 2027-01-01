@@ -4,7 +4,7 @@
 #     戻り値型は前置で統一する。後置と混在させない。
 #   cppcoreguidelines-avoid-magic-numbers / readability-magic-numbers
 #     外部仕様が定めるオフセット・タグ番号を定数名で包み直しても読みやすくならない。
-#     値の意味は、その場のコメントで仕様の該当箇所を示す。
+#     値の意味は機能設計書に書き、コードのコメントには書かない。
 #   bugprone-easily-swappable-parameters
 #     同じ型の引数が並ぶ関数は、引数の順序を外部仕様の側が決めているときに避けられない。
 #   performance-enum-size

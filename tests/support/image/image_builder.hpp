@@ -5,8 +5,8 @@
 //
 // メモリ上に組み立てた `std::vector<std::byte>` を返す。`ImageOpticalDevice` が
 // そのまま読めるので、実機なしで `VolumeProbe` の全経路を通せる。
-#ifndef BLURAYFS_TESTS_SUPPORT_IMAGE_IMAGE_BUILDER_HPP
-#define BLURAYFS_TESTS_SUPPORT_IMAGE_IMAGE_BUILDER_HPP
+#ifndef RURIFS_TESTS_SUPPORT_IMAGE_IMAGE_BUILDER_HPP
+#define RURIFS_TESTS_SUPPORT_IMAGE_IMAGE_BUILDER_HPP
 
 #include <cstddef>
 #include <cstdint>
@@ -16,14 +16,18 @@
 #include <utility>
 #include <vector>
 
-namespace blurayfs::image {
+namespace rurifs::image {
 
 // ImageBuilder が生成するバイト列の書式を表す版。tests/support/image/ 配下の
 // いずれかの実装を変更し、同じ入力パラメータでも ImageBuilder::build() の
 // 出力バイト列が変わる場合はこの値を上げる。
 // E2E テストの .cache/e2e-images/ キャッシュキーに組み込まれるため
 // (tests/support/e2e/cached_image.hpp)、上げ忘れると古いキャッシュが再利用され続ける。
-inline constexpr std::string_view kGeneratorFormatVersion = "g3";
+inline constexpr std::string_view kGeneratorFormatVersion = "g6";
+
+// LVID の Next UniqueID の既定値。`build_file_entry()` が既定で書く UniqueID
+// (`16 + tag_location`。tag_location は 32 ビット) のどれよりも大きい。
+inline constexpr std::uint64_t kDefaultNextUniqueId = (std::uint64_t{1} << 32) + 16;
 
 // Logical Block Size。BD は 2048 バイト固定。
 inline constexpr std::size_t kLogicalBlockSize = 2048;
@@ -138,6 +142,14 @@ inline constexpr std::uint32_t kExternalFileDataLba = kPartitionStartLba + 7;
 // ルート直下の、中身を ICB の外 (`kExternalFileDataLba`) に持つファイルの名前。
 inline constexpr std::string_view kExternalFileName = "EXTERN.TXT";
 
+// `with_space_bitmaps()` が置く Unallocated Space Bitmap の Space Bitmap Descriptor の LBA。
+inline constexpr std::uint32_t kSpaceBitmapLba = kPartitionStartLba + 30;
+
+// `with_space_bitmaps()` が置く Metadata Bitmap File の File Entry と、その中身の
+// Space Bitmap Descriptor の LBA。
+inline constexpr std::uint32_t kMetadataBitmapFileIcbLba = kPartitionStartLba + 31;
+inline constexpr std::uint32_t kMetadataBitmapLba = kPartitionStartLba + 32;
+
 // `kExternalFileName` の中身。
 inline constexpr std::string_view kExternalFileContent =
     "content stored outside the ICB, read via BlockCache";
@@ -146,7 +158,7 @@ inline constexpr std::string_view kExternalFileContent =
 inline constexpr std::string_view kCharacterDeviceName = "CHARDEV";
 
 // File Set Descriptor に書く File Set Identifier。
-inline constexpr std::string_view kFileSetIdentifier = "BLURAYFS TEST FILE SET";
+inline constexpr std::string_view kFileSetIdentifier = "RURIFS TEST FILE SET";
 
 // Metadata Partition Map の後半に書く値。
 //
@@ -259,18 +271,47 @@ class ImageBuilder {
   // 0xFFFFFFFF は「空きが不明」を表す。Pseudo OverWrite の partition を模擬するために使う。
   ImageBuilder& with_free_space(std::uint32_t blocks);
 
+  // LVID の Next UniqueID の値を変える (既定は `kDefaultNextUniqueId`)。
+  ImageBuilder& with_next_unique_id(std::uint64_t value);
+
   // Partition Descriptor を 2 つにする。既定の Partition Descriptor は Access Type を
   // overwritable (4) にして `kSecondPartitionStartLba` の手前で終わらせ、そこから最後までを
   // Access Type が `access_type` の 2 つ目 (`kSecondPartitionNumber`) にする。LVD の
   // Partition Map の最後に、2 つ目を指す Type 1 を足す。
   ImageBuilder& with_second_partition(std::uint32_t access_type);
 
+  // 既定の (1 つ目の) Partition Descriptor の Access Type を変える。既定は read-only (1)、
+  // `with_second_partition()` を指定したときは overwritable (4)。
+  ImageBuilder& with_partition_access_type(std::uint32_t access_type);
+
+  // 既定の (1 つ目の) Partition Descriptor の Partition Header に、Unallocated Space Table と
+  // Unallocated Space Bitmap の short_ad の長さ (バイト) を書く。0 は記録しないことを表す。
+  // 中身 (Space Bitmap Descriptor など) は置かない。既定はどちらも 0。
+  ImageBuilder& with_unallocated_space(std::uint32_t table_bytes, std::uint32_t bitmap_bytes);
+
+  // LVD と File Set Descriptor の Domain Identifier の Domain Flags を変える。既定では LVD は 0
+  // で、 File Set Descriptor は Domain Identifier を書かない (ゼロのまま)。指定すると File Set
+  // Descriptor にも `*OSTA UDF Compliant` の Domain Identifier を書く。 `with_large_tree()` の木の
+  // File Set Descriptor には効かない。
+  ImageBuilder& with_domain_flags(std::uint8_t lvd_flags, std::uint8_t fsd_flags);
+
+  // 既定の (1 つ目の) partition に Unallocated Space Bitmap (`kSpaceBitmapLba`) を、Metadata
+  // Partition に Metadata Bitmap File (`kMetadataBitmapFileIcbLba`) を置き、Partition Header と
+  // Metadata Partition Map からそれぞれを指す。Unallocated Space Bitmap は partition の先頭の
+  // 40 ブロックを使用中、残りを空きとし、Metadata Bitmap File は Metadata File の全ブロックを
+  // 使用中とする。既定の配置 (Physical + Metadata) の固定のツリーで使う。partition は
+  // 16,192 ブロックまで (Space Bitmap Descriptor が 1 論理ブロックに収まる大きさ)。
+  // `with_unallocated_space()` の Unallocated Space Bitmap の長さより優先する。
+  // Metadata Partition Map の Duplicate Metadata Flag は立てない (Mirror File
+  // の実体は別に置いたまま)。
+  ImageBuilder& with_space_bitmaps();
+
   // VRS に `CD001` を併記する (UDF Bridge / F-03)。
   ImageBuilder& with_iso9660_bridge();
 
   // VRS に `BOOT2` と `CDW02` を併記する。
   //
-  // どちらも ECMA-167 が定める識別子だが blurayfs は解釈しない。
+  // どちらも ECMA-167 が定める識別子だが rurifs は解釈しない。
   // 受理して走査を継続することの確認に使う。
   ImageBuilder& with_boot_sectors();
 
@@ -332,6 +373,10 @@ class ImageBuilder {
   // Extended Attribute Header Descriptor と `attributes`
   // (`encode_*_attribute()` で作ったバイト列を並べたもの) を置く (既定は無し)。
   ImageBuilder& with_regular_file_extended_attributes(std::vector<std::byte> attributes);
+
+  // `FILE.TXT` の中身 (Embedded Data) を `content` にする (既定は `kRegularFileContent`)。
+  // File Entry の 1 ブロックに収まる長さにする。
+  ImageBuilder& with_regular_file_content(std::string content);
 
   // ルート直下にキャラクタデバイスのファイル (`kCharacterDeviceName`) を足す (既定は無し)。
   //
@@ -427,7 +472,14 @@ class ImageBuilder {
   bool has_file_set_ = true;
   std::optional<std::uint32_t> integrity_lba_;
   std::uint32_t free_space_ = 0;
+  std::uint64_t next_unique_id_ = kDefaultNextUniqueId;
   std::optional<std::uint32_t> second_partition_access_type_;
+  std::optional<std::uint32_t> partition_access_type_;
+  std::uint32_t unallocated_space_table_bytes_ = 0;
+  std::uint32_t unallocated_space_bitmap_bytes_ = 0;
+  std::uint8_t lvd_domain_flags_ = 0;
+  bool space_bitmaps_ = false;
+  std::optional<std::uint8_t> file_set_domain_flags_;
   bool iso9660_bridge_ = false;
   bool boot_sectors_ = false;
   bool unknown_vrs_identifier_ = false;
@@ -440,19 +492,20 @@ class ImageBuilder {
   std::optional<MetadataPartitionMapSpec> metadata_partition_map_;
   std::uint16_t partition_map_number_ = 0;
   std::uint32_t vds_extent_blocks_ = kVdsBlocks;
-  std::string volume_identifier_ = "BLURAYFS TEST";
+  std::string volume_identifier_ = "RURIFS TEST";
   std::vector<std::uint32_t> corrupt_crc_lbas_;
   std::optional<std::uint32_t> corrupt_location_lba_;
   std::optional<std::uint32_t> truncate_lba_;
   std::uint32_t file_permissions_ = 0;
   std::uint32_t directory_permissions_ = 0;
   std::optional<std::vector<std::byte>> regular_file_extended_attributes_;
+  std::string regular_file_content_{kRegularFileContent};
   std::optional<std::pair<std::uint32_t, std::uint32_t>> character_device_;
   std::uint32_t large_tree_branch_factor_ = 0;
   std::uint32_t large_tree_depth_ = 0;
   std::uint32_t large_tree_file_content_size_ = 0;
 };
 
-}  // namespace blurayfs::image
+}  // namespace rurifs::image
 
-#endif  // BLURAYFS_TESTS_SUPPORT_IMAGE_IMAGE_BUILDER_HPP
+#endif  // RURIFS_TESTS_SUPPORT_IMAGE_IMAGE_BUILDER_HPP

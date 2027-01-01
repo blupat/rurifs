@@ -19,7 +19,7 @@
 #include "support/image/icb_builder.hpp"
 #include "support/image/image_builder.hpp"
 
-namespace blurayfs::e2e {
+namespace rurifs::e2e {
 namespace {
 
 // F-20 の受け入れ条件が定める既定のプロセス数。
@@ -53,7 +53,7 @@ std::filesystem::path test_image() {
 // 期待値。定数を直書きせず実測する。
 std::string expected_hash_of_tree_file_content() {
   const std::filesystem::path reference =
-      std::filesystem::temp_directory_path() / "blurayfs-e2e-tree-file-reference.txt";
+      std::filesystem::temp_directory_path() / "rurifs-e2e-tree-file-reference.txt";
   {
     std::ofstream out(reference, std::ios::binary | std::ios::trunc);
     out << std::string(kTreeFileContentSize, kTreeFileContentByte);
@@ -71,7 +71,7 @@ class ConcurrentReadTest : public ::testing::Test {
     }
     mounted_ = std::make_unique<MountedImage>(test_image());
     result_dir_ = std::filesystem::temp_directory_path() /
-                  ("blurayfs-e2e-results-" + std::to_string(::getpid()));
+                  ("rurifs-e2e-results-" + std::to_string(::getpid()));
     std::filesystem::create_directories(result_dir_);
   }
 
@@ -167,4 +167,4 @@ TEST_F(ConcurrentReadTest, MixedDirectoryTraversalAndFileReadDoesNotCrash) {
 }
 
 }  // namespace
-}  // namespace blurayfs::e2e
+}  // namespace rurifs::e2e

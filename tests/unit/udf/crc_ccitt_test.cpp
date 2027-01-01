@@ -1,4 +1,4 @@
-#include "blurayfs/udf/crc_ccitt.hpp"
+#include "rurifs/udf/crc_ccitt.hpp"
 
 #include <gtest/gtest.h>
 
@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 std::vector<std::byte> to_bytes(std::string_view text) {
@@ -51,4 +51,4 @@ TEST(CrcCcittTest, AppliesPolynomialWhenMsbSet) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -1,6 +1,6 @@
-#include "blurayfs/device/optical_device.hpp"
+#include "rurifs/device/optical_device.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 std::uint16_t scsi_be16(std::span<const std::byte> data, std::size_t offset) noexcept {
   std::uint16_t value = 0;
@@ -32,4 +32,4 @@ void scsi_put_be32(std::span<std::byte> out, std::size_t offset, std::uint32_t v
   }
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

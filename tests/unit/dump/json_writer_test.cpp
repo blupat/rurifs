@@ -1,4 +1,4 @@
-#include "blurayfs/dump/json_writer.hpp"
+#include "rurifs/dump/json_writer.hpp"
 
 #include <gtest/gtest.h>
 
@@ -8,7 +8,7 @@
 #include <string>
 #include <string_view>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 template <typename Build>
@@ -210,4 +210,4 @@ TEST(JsonWriterTest, AcceptsAStringLiteralAsAStringValue) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

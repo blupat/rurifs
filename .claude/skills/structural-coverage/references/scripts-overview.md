@@ -7,7 +7,7 @@
 変更する、パーサのバグを追う）に、どのファイルを見ればよいかを示す。
 
 **bash と Python の責務は明確に分けてある。** bash（`.sh`）は外部コマンド
-（`llvm-profdata-20` / `llvm-cov-20` / `find`）の呼び出しと結果ファイルの受け渡しに徹し、
+（`llvm-profdata` / `llvm-cov` / `find`）の呼び出しと結果ファイルの受け渡しに徹し、
 集計・判定・文字列/数値処理・設定の解釈といった処理ロジックはすべて Python（`.py`）側にある。
 判定ロジックを変更・レビューする際は Python 側だけを見ればよい。
 
@@ -22,7 +22,7 @@
 | `check_structural_coverage.sh [ビルドディレクトリ]` | **判定**。llvm-cov を呼び、下記のPythonスクリプトへ結果を渡して5ゲートの合否を集約する（未達があれば非ゼロ終了）。`run_coverage.sh` から呼ばれるほか、既存のビルドツリーに対して単独でも実行できる |
 | `generate_coverage_html_report.sh [ビルドディレクトリ] [出力先]` | 判定条件ごとのカバー状況を確認できるHTMLレポートを生成（サマリ表を3クライテリアの列に組み替える） |
 | `collect_source_files.sh` | 計測対象ファイルを `find` で列挙する共有モジュール（`source` 専用。対象の決定自体は `load_coverage_config.py` が行う） |
-| `load_coverage_config.py` | `.structural-coverage-config.yaml` を読み、計測対象の範囲と例外リストを解決する共有モジュール（bashからは `--dirs`/`--extensions` のCLIで、Pythonからは `load_config()` のimportで使う） |
+| `load_coverage_config.py` | `.structural-coverage-config.yaml` を読み、計測対象の範囲・除外するファイル・例外リストを解決する共有モジュール（bashからは `--dirs`/`--extensions`/`--exclude` のCLIで、Pythonからは `load_config()` のimportで使う） |
 | `parse_coverage.py` | `llvm-cov show` 出力を複合/単一に分離してパースし、BC と MC/DC の値を返す共有モジュール（`check_structural_coverage.sh` と `append_coverage_columns.py` が共有） |
 | `check_coverage_gates.py` | ゲート1〜3（RC・BC・MC/DC）の集計・テーブル出力・例外リスト照合・合否判定 |
 | `check_functions_coverage.py` | ゲート4（functions カバレッジ） |

@@ -3,7 +3,7 @@
 # 外す理由:
 #
 #   cppcoreguidelines-pro-type-vararg
-#     `blurayfs` をサブプロセスとして起動・検証するため、POSIX の
+#     `rurifs` をサブプロセスとして起動・検証するため、POSIX の
 #     `::open` / `::execv` / `::execlp` が可変長引数として宣言されている。
 #     E2Eテストが実プロセス・実マウントを扱う以上、これらを避けられない
 #     （`src/device/.clang-tidy` と同じ理由）。

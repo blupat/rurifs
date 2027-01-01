@@ -1,8 +1,8 @@
-#include "blurayfs/device/medium_watch.hpp"
+#include "rurifs/device/medium_watch.hpp"
 
 #include <utility>
 
-namespace blurayfs {
+namespace rurifs {
 
 void MediumWatch::set_removal_prevented(bool prevented) noexcept {
   removal_prevented_.store(prevented, std::memory_order_release);
@@ -31,4 +31,4 @@ bool MediumWatch::wait_for_change(std::stop_token token) {
   return changed_signal_.wait(guard, std::move(token), [this] { return has_changed(); });
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

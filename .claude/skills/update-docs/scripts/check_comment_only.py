@@ -84,7 +84,7 @@ def main():
     parser.add_argument("--base", default="HEAD", help="比較元の git リビジョン（既定 HEAD）")
     parser.add_argument("paths", nargs="*", help="確かめるファイル（省略時は比較元から変わった C / C++ ファイルすべて）")
     options = parser.parse_args()
-    compiler = os.environ.get("COMMENT_CHECK_CXX", "clang++-20")
+    compiler = os.environ.get("COMMENT_CHECK_CXX", "clang++")
 
     if run(["git", "rev-parse", "--verify", options.base]).returncode != 0:
         print(f"error: unknown revision {options.base}", file=sys.stderr)

@@ -7,10 +7,10 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/fs/metadata_tree.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/fs/metadata_tree.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr Ino kChildIno = 2;
@@ -120,5 +120,73 @@ TEST(SnapshotSourceTest, ListsTheInodesOfThePublishedVersionOnly) {
   EXPECT_EQ(numbers, (std::vector<Ino>{kRootIno, kChildIno}));
 }
 
+// TU-44-09
+TEST(SnapshotSourceTest, AcquiresThePublishedVersion) {
+  // Given
+  SnapshotSource source(make_tree());
+  const std::shared_ptr<const MetadataTree> next = make_tree();
+
+  // When
+  source.publish(next);
+
+  // Then
+  EXPECT_EQ(source.acquire().root(), next->root());
+}
+
+// TU-44-10
+TEST(SnapshotSourceTest, KeepsAnAcquiredSnapshotOnItsVersionAfterPublishing) {
+  // Given
+  SnapshotSource source(make_tree());
+  const Snapshot before = source.acquire();
+  const Node* old_root = before.root();
+
+  // When
+  source.publish(make_tree());
+
+  // Then
+  EXPECT_EQ(before.root(), old_root);
+  EXPECT_NE(source.acquire().root(), old_root);
+}
+
+// TU-44-11
+TEST(SnapshotSourceTest, ReleasesAVersionWhenItsLastSnapshotIsGone) {
+  // Given
+  std::shared_ptr<const MetadataTree> first = make_tree();
+  const std::weak_ptr<const MetadataTree> watched = first;
+  SnapshotSource source(std::move(first));
+  std::optional<Snapshot> held = source.acquire();
+  source.publish(make_tree());
+  const bool is_alive_while_held = !watched.expired();
+
+  // When
+  held.reset();
+
+  // Then
+  EXPECT_TRUE(is_alive_while_held);
+  EXPECT_TRUE(watched.expired());
+}
+
+// TU-44-12
+TEST(SnapshotSourceTest, ReturnsTheFixedVersion) {
+  // Given
+  const std::shared_ptr<const MetadataTree> tree = make_tree();
+  const SnapshotSource source(tree);
+
+  // When
+  const Snapshot snapshot = source.acquire();
+
+  // Then
+  EXPECT_EQ(snapshot.version(), tree);
+}
+
+// TU-44-13
+TEST(SnapshotSourceTest, ReturnsNoVersionForAnEmptySnapshot) {
+  // Given
+  const Snapshot snapshot;
+
+  // When / Then
+  EXPECT_EQ(snapshot.version(), nullptr);
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

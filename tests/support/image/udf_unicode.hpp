@@ -5,15 +5,15 @@
 // `src/udf/` が持つのは復号だけであり、ここにあるのは符号化である。
 // 符号化と復号を独立に書くことで、「生成器が書いた値をパーサが読める」ことが
 // 実装の共有ではなく規格への一致によって保証される。
-#ifndef BLURAYFS_TESTS_SUPPORT_IMAGE_UDF_UNICODE_HPP
-#define BLURAYFS_TESTS_SUPPORT_IMAGE_UDF_UNICODE_HPP
+#ifndef RURIFS_TESTS_SUPPORT_IMAGE_UDF_UNICODE_HPP
+#define RURIFS_TESTS_SUPPORT_IMAGE_UDF_UNICODE_HPP
 
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
 #include <vector>
 
-namespace blurayfs::image {
+namespace rurifs::image {
 
 // 符号位置がすべて 8 bit に収まるときの圧縮 ID。
 inline constexpr std::uint8_t kCompressionId8 = 8;
@@ -38,6 +38,6 @@ inline constexpr std::uint8_t kCompressionId16 = 16;
 // field_size: dstring 領域の大きさ。CS0 の長さ + 1 以上でなければならない
 [[nodiscard]] std::vector<std::byte> encode_dstring(std::string_view text, std::size_t field_size);
 
-}  // namespace blurayfs::image
+}  // namespace rurifs::image
 
-#endif  // BLURAYFS_TESTS_SUPPORT_IMAGE_UDF_UNICODE_HPP
+#endif  // RURIFS_TESTS_SUPPORT_IMAGE_UDF_UNICODE_HPP

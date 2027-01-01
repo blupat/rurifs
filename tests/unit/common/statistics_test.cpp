@@ -1,11 +1,11 @@
-#include "blurayfs/common/statistics.hpp"
+#include "rurifs/common/statistics.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cstdint>
 #include <thread>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 // TU-04-01
@@ -24,6 +24,15 @@ TEST(StatisticsTest, DefaultConstructedCountersAreZero) {
   EXPECT_EQ(view.metadata_extent_bytes, 0U);
   EXPECT_EQ(view.chunk_bytes, 0U);
   EXPECT_EQ(view.transfer_bytes, 0U);
+  EXPECT_EQ(view.flush_rounds, 0U);
+  EXPECT_EQ(view.flush_rounds_started, 0U);
+  EXPECT_EQ(view.flush_throttles, 0U);
+  EXPECT_EQ(view.flushed_ecc_blocks, 0U);
+  EXPECT_EQ(view.flushed_data_bytes, 0U);
+  EXPECT_EQ(view.padding_flush_interval, 0U);
+  EXPECT_EQ(view.padding_dirty_limit, 0U);
+  EXPECT_EQ(view.padding_low_space, 0U);
+  EXPECT_EQ(view.padding_unmount, 0U);
 }
 
 // TU-04-02
@@ -40,6 +49,15 @@ TEST(StatisticsTest, SnapshotCopiesEveryCounter) {
   add_counter(statistics.metadata_extent_bytes, 8);
   add_counter(statistics.chunk_bytes, 9);
   add_counter(statistics.transfer_bytes, 10);
+  add_counter(statistics.flush_rounds, 12);
+  add_counter(statistics.flush_rounds_started, 21);
+  add_counter(statistics.flush_throttles, 13);
+  add_counter(statistics.flushed_ecc_blocks, 14);
+  add_counter(statistics.flushed_data_bytes, 15);
+  add_counter(statistics.padding_flush_interval, 17);
+  add_counter(statistics.padding_dirty_limit, 18);
+  add_counter(statistics.padding_low_space, 19);
+  add_counter(statistics.padding_unmount, 20);
 
   const StatisticsView view = statistics.snapshot();
 
@@ -54,6 +72,15 @@ TEST(StatisticsTest, SnapshotCopiesEveryCounter) {
   EXPECT_EQ(view.metadata_extent_bytes, 8U);
   EXPECT_EQ(view.chunk_bytes, 9U);
   EXPECT_EQ(view.transfer_bytes, 10U);
+  EXPECT_EQ(view.flush_rounds, 12U);
+  EXPECT_EQ(view.flush_rounds_started, 21U);
+  EXPECT_EQ(view.flush_throttles, 13U);
+  EXPECT_EQ(view.flushed_ecc_blocks, 14U);
+  EXPECT_EQ(view.flushed_data_bytes, 15U);
+  EXPECT_EQ(view.padding_flush_interval, 17U);
+  EXPECT_EQ(view.padding_dirty_limit, 18U);
+  EXPECT_EQ(view.padding_low_space, 19U);
+  EXPECT_EQ(view.padding_unmount, 20U);
 }
 
 // TU-04-03
@@ -100,5 +127,17 @@ TEST(StatisticsTest, CacheEvictionsAreCountedApartFromHitsAndMisses) {
   EXPECT_EQ(view.cache_misses, 0U);
 }
 
+// TU-04-06
+TEST(StatisticsTest, ReportsTheFallocateCounters) {
+  Statistics statistics;
+  add_counter(statistics.fallocate_calls, 2);
+  add_counter(statistics.fallocate_bytes, 4096);
+
+  const StatisticsView view = statistics.snapshot();
+
+  EXPECT_EQ(view.fallocate_calls, 2U);
+  EXPECT_EQ(view.fallocate_bytes, 4096U);
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

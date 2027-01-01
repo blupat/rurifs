@@ -1,4 +1,4 @@
-#include "blurayfs/block/block_cache.hpp"
+#include "rurifs/block/block_cache.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -6,9 +6,9 @@
 #include <optional>
 #include <utility>
 
-#include "blurayfs/block/block_read_outcome.hpp"
+#include "rurifs/block/block_read_outcome.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 BlockRef::BlockRef(BlockCache& owner, EccBlockNo block_no,
                    std::shared_ptr<const ByteBuffer> data) noexcept
@@ -308,6 +308,18 @@ void BlockCache::evict_if_needed() noexcept {
   }
 }
 
+// 書き出しは Turn を持って呼ぶので、外す ECC ブロックを参照中・読み出し中の要求は無い。
+void BlockCache::forget(EccBlockNo first, std::uint64_t count) noexcept {
+  const std::lock_guard<std::mutex> guard(mutex_);
+  for (EccBlockNo block_no = first; block_no < first + count; ++block_no) {
+    if (map_.erase(block_no) == 0) {
+      continue;
+    }
+    lru_.erase(block_no);
+    resident_bytes_ -= kEccBlockSize;
+  }
+}
+
 bool BlockCache::medium_changed() const noexcept { return lock_.medium().has_changed(); }
 
 CacheStats BlockCache::statistics() const {
@@ -322,4 +334,4 @@ CacheStats BlockCache::statistics() const {
                     .limit_bytes = config_.limit_bytes};
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -3,12 +3,12 @@
 #include <cstdint>
 #include <string>
 
-#include "blurayfs/dump/dump_cli.hpp"
-#include "blurayfs/dump/reporter.hpp"
 #include "integration/dump/dump_fixture.hpp"
+#include "rurifs/dump/dump_cli.hpp"
+#include "rurifs/dump/reporter.hpp"
 #include "support/image/image_builder.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 using test::contains;
@@ -124,4 +124,4 @@ TEST(DumpFormatIntegrationTest, ReportsThatASparablePartitionIsOutOfScope) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

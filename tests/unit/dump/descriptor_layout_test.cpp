@@ -1,4 +1,4 @@
-#include "blurayfs/dump/descriptor_layout.hpp"
+#include "rurifs/dump/descriptor_layout.hpp"
 
 #include <gtest/gtest.h>
 
@@ -13,13 +13,13 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/dump/reporter.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/dump/reporter.hpp"
 #include "support/image/icb_builder.hpp"
 #include "support/image/image_builder.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::size_t kBlockSize = 2048;
@@ -94,12 +94,12 @@ TEST(DescriptorLayoutTest, AnnotatesTheFileAndDirectoryCountsOfAnIntegrityDescri
   EXPECT_EQ(block.descriptor, "LogicalVolumeIntegrityDescriptor");
   const AnnotatedField* files = find_field(block, "Implementation Use: Number of Files");
   ASSERT_NE(files, nullptr);
-  EXPECT_EQ(files->offset, 120U);
+  EXPECT_EQ(files->offset, 128U);
   EXPECT_EQ(files->value, "0");
   const AnnotatedField* directories =
       find_field(block, "Implementation Use: Number of Directories");
   ASSERT_NE(directories, nullptr);
-  EXPECT_EQ(directories->offset, 124U);
+  EXPECT_EQ(directories->offset, 132U);
   EXPECT_EQ(directories->value, "1");
 }
 
@@ -314,7 +314,7 @@ TEST(DescriptorLayoutTest, InterpretsTimestampsAddressesAndIdentifiers) {
   EXPECT_EQ(root->value, "length=2048 lbn=1 partition=1");
   const AnnotatedField* name = find_field(file_set, "File Set Identifier");
   ASSERT_NE(name, nullptr);
-  EXPECT_EQ(name->value, "\"BLURAYFS TEST FILE SET\"");
+  EXPECT_EQ(name->value, "\"RURIFS TEST FILE SET\"");
   EXPECT_EQ(volume.descriptor, "LogicalVolumeDescriptor");
   const AnnotatedField* domain = find_field(volume, "Domain Identifier");
   ASSERT_NE(domain, nullptr);
@@ -521,4 +521,4 @@ TEST(DescriptorLayoutTest, StopsAtAFileIdentifierWhosePaddingRunsPastTheBlock) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -7,11 +7,11 @@
 
 include(GoogleTest)
 
-add_executable(blurayfs_integration_test dump/format_test.cpp dump/tree_test.cpp
+add_executable(rurifs_integration_test dump/format_test.cpp dump/tree_test.cpp
                                           dump/xattr_test.cpp)
 
 target_link_libraries(
-  blurayfs_integration_test PRIVATE blurayfs_dump_cli blurayfs_image_support
+  rurifs_integration_test PRIVATE rurifs_dump_cli rurifs_virtual_disc rurifs_image_support
                                     GTest::gtest GTest::gtest_main)
 
-gtest_discover_tests(blurayfs_integration_test DISCOVERY_TIMEOUT 60)
+gtest_discover_tests(rurifs_integration_test DISCOVERY_TIMEOUT 60)

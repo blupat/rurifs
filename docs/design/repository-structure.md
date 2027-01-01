@@ -1,6 +1,6 @@
 # リポジトリ構造定義書 (Repository Structure Document)
 
-本書は blurayfs の**ファイルとディレクトリの配置**を定める。
+本書は rurifs の**ファイルとディレクトリの配置**を定める。
 どこに何を置くか、新しいファイルをどの名前でどこへ作るかを、迷わず決められることが目的である。
 定めるのは目標とする配置であり、現状との差分があること自体は問題としない。
 
@@ -17,25 +17,28 @@
 ## プロジェクト構造
 
 ```
-blurayfs/
-├── include/blurayfs/          # ヘッダ。名前空間と 1 対 1 に対応する
+rurifs/
+├── include/rurifs/            # ヘッダ。名前空間と 1 対 1 に対応する
 │   ├── common/                # 共通基盤
 │   ├── device/                # デバイスレイヤー
 │   ├── block/                 # ブロック / キャッシュレイヤー
 │   ├── udf/                   # UDF レイヤー
 │   ├── fs/                    # ファイルシステムレイヤー
 │   ├── fuse/                  # FUSE レイヤー
-│   └── dump/                  # blurayfs-dump 専用フロントエンド
+│   ├── dump/                  # rurifs-dump 専用フロントエンド
+│   ├── format/                # rurifs-format 専用フロントエンド
+│   ├── umount/                # rurifs-umount 専用フロントエンド
+│   └── virtual_disc/          # 仮想ディスクバックエンド。テスト用でないプログラムはリンクしない
 ├── src/                       # 実装ファイルと非公開ヘッダ
-│   ├── common/  device/  block/  udf/  fs/  fuse/  dump/
+│   ├── common/  device/  block/  udf/  fs/  fuse/  dump/  format/  umount/  virtual_disc/
 │   │                          # 各実行バイナリの main は自身のディレクトリに置く
-│   │                          # （src/fuse/main.cpp / src/dump/main.cpp）
-│   └── CMakeLists.txt         # 全ライブラリターゲットと 2 つの実行バイナリを定義
+│   │                          # （src/fuse/main.cpp / src/dump/main.cpp / src/format/main.cpp / src/umount/main.cpp）
+│   └── CMakeLists.txt         # 全ライブラリターゲットと、テスト用でない実行バイナリとテスト用の実行バイナリを定義
 ├── tests/
 │   ├── unit/                  # ユニットテスト。src/ と同じ階層を持つ
-│   │   └── CMakeLists.txt     # blurayfs_unit_test。配置は A-16 が定める
+│   │   └── CMakeLists.txt     # rurifs_unit_test。配置は A-16 が定める
 │   ├── integration/           # 統合テスト。仮想ディスクイメージを使う
-│   │   └── CMakeLists.txt     # blurayfs_integration_test。構造カバレッジの
+│   │   └── CMakeLists.txt     # rurifs_integration_test。構造カバレッジの
 │   │                          # 計測対象に混ざらないよう unit/ と分ける
 │   ├── e2e/                   # E2E テスト。バイナリをプロセスとして起動する
 │   ├── support/               # テスト専用の共有資産（イメージ生成器・フィクスチャ）
@@ -46,21 +49,25 @@ blurayfs/
 │   ├── prd/                   # 要求定義書
 │   ├── plan/                  # 開発計画書・課題管理表
 │   └── design/                # 設計文書（本書を含む）
-├── cmake/                     # CMake モジュール
+├── cmake/                     # CMake モジュールと cmake -P で実行するスクリプト
 ├── scripts/                   # 開発補助スクリプト
 ├── tools/                     # 本プロジェクト固有の開発用の道具
+├── assets/                    # README に載せる画像と、それを作るスクリプト
 ├── ideas/                     # 壁打ちメモ。プロセスの入力
 ├── .steering/                 # 作業単位のドキュメント
 ├── unversioned/               # コミットしないファイル置き場（git 管理外）
 ├── .devcontainer/             # 開発環境定義
+├── .vscode/                   # VS Code のワークスペース設定
 ├── .github/                   # GitHub Actions のワークフローと、そこから呼ぶスクリプト
 ├── .claude/                   # Claude Code の設定・スキル
-├── CMakeLists.txt             # ルート。共通設定と add_subdirectory のみ
+├── CMakeLists.txt             # ルート。共通設定、add_subdirectory、install 規則と uninstall ターゲット
 ├── CMakePresets.json          # ビルド構成（プリセット）
 ├── .clang-format  .clang-tidy  .pre-commit-config.yaml  .gitignore
+├── .structural-coverage-config.yaml  # 構造カバレッジの計測の対象から外すファイル
 ├── LICENSE                    # MIT License の全文
 ├── AUTHORS                    # 著作者の一覧
-└── README.md                  # ビルド手順と、利用者へ開示すべき限界
+├── README.md                  # ビルド手順と、利用者へ開示すべき限界（英語）
+└── README.ja.md               # README.md の日本語版
 ```
 
 `build/` `build-release/` は CMake プリセットが生成するビルドディレクトリであり、
@@ -73,50 +80,52 @@ blurayfs/
 
 ## ディレクトリ詳細
 
-### include/blurayfs/
+### include/rurifs/
 
-**役割**: すべてのヘッダを置く。blurayfs はライブラリを公開しないため、
+**役割**: すべてのヘッダを置く。rurifs はライブラリを公開しないため、
 ここは「外部公開 API」ではなく**プロジェクトのヘッダルート**である。
 それでも `src/` と分けるのは、`include/` 1 つをインクルードパスに加えるだけで
 全ターゲットが同じ書き方で依存でき、`#include` のパスがレイヤーを明示するためである。
 
-**`blurayfs/` を 1 段挟む理由**: インクルード時のパスが
-`#include "blurayfs/udf/volume_probe.hpp"` となり、
+**`rurifs/` を 1 段挟む理由**: インクルード時のパスが
+`#include "rurifs/udf/volume_probe.hpp"` となり、
 プロジェクト外のヘッダとの衝突がなくなる。
 
 **ディレクトリと名前空間の対応**: **レイヤーはディレクトリで表し、名前空間は
-単一の `blurayfs` とする**。`include/blurayfs/<layer>/` のどのヘッダも
-`namespace blurayfs` 直下に定義を置き、`blurayfs::<layer>` のような入れ子を作らない。
+単一の `rurifs` とする**。`include/rurifs/<layer>/` のどのヘッダも
+`namespace rurifs` 直下に定義を置き、`rurifs::<layer>` のような入れ子を作らない。
 
 | ディレクトリ | 名前空間 | レイヤー |
 |------------|---------|---------|
-| `include/blurayfs/common/` | `blurayfs` | 共通基盤 |
-| `include/blurayfs/device/` | `blurayfs` | デバイス |
-| `include/blurayfs/block/` | `blurayfs` | ブロック / キャッシュ |
-| `include/blurayfs/udf/` | `blurayfs` | UDF |
-| `include/blurayfs/fs/` | `blurayfs` | ファイルシステム |
-| `include/blurayfs/fuse/` | `blurayfs` | FUSE |
-| `include/blurayfs/dump/` | `blurayfs` | （レイヤー外）`blurayfs-dump` 専用 |
+| `include/rurifs/common/` | `rurifs` | 共通基盤 |
+| `include/rurifs/device/` | `rurifs` | デバイス |
+| `include/rurifs/block/` | `rurifs` | ブロック / キャッシュ |
+| `include/rurifs/udf/` | `rurifs` | UDF |
+| `include/rurifs/fs/` | `rurifs` | ファイルシステム |
+| `include/rurifs/fuse/` | `rurifs` | FUSE |
+| `include/rurifs/dump/` | `rurifs` | （レイヤー外）`rurifs-dump` 専用 |
+| `include/rurifs/format/` | `rurifs` | （レイヤー外）`rurifs-format` 専用 |
+| `include/rurifs/umount/` | `rurifs` | （レイヤー外）`rurifs-umount` 専用 |
+| `include/rurifs/virtual_disc/` | `rurifs` | デバイス（仮想ディスクバックエンド。テスト用） |
 
 **入れ子にしない理由**: `Result<T>` / `Error` / `Lba` / `LogicalBlockAddress` は
 全レイヤーのシグネチャに現れる。名前空間を分けると、下位レイヤーのヘッダが
 ほぼ例外なく `common::` の修飾か `using` を必要とし、修飾は署名を長くし、
 `using` は分けた意味を失わせる。加えて、**レイヤー規則を強制しているのは
-名前空間ではなく include パスの規約**（`blurayfs/<layer>/...`）とレビューである。
+名前空間ではなく include パスの規約**（`rurifs/<layer>/...`）とレビューである。
 名前空間を分けても依存の向きは強制できない
-（[architecture.md](architecture.md) が `blurayfs_core` を 1 ターゲットに
+（[architecture.md](architecture.md) が `rurifs_core` を 1 ターゲットに
 まとめている理由と同じ論法）。
 
 ### src/
 
 **役割**: 実装ファイルと、そのファイル群の外から使わない非公開ヘッダを置く。
-`include/blurayfs/<layer>/` と同じ名前のサブディレクトリを持ち、1 対 1 で対応させる。
+`include/rurifs/<layer>/` と同じ名前のサブディレクトリを持ち、1 対 1 で対応させる。
 
 ```
-include/blurayfs/udf/volume_probe.hpp   ←→   src/udf/volume_probe.cpp
+include/rurifs/udf/volume_probe.hpp   ←→   src/udf/volume_probe.cpp
 ```
 
-**2 つの `main` をルート直下に置く理由**: どちらのレイヤーにも属さないため。
 `main` は引数を渡してフロントエンドを呼ぶだけとし、ロジックを持たない
 （[architecture.md](architecture.md) 「ビルドターゲット構成」）。
 
@@ -159,11 +168,12 @@ include/blurayfs/udf/volume_probe.hpp   ←→   src/udf/volume_probe.cpp
 
 ### cmake/
 
-**役割**: ルートの `CMakeLists.txt` から `include()` する共通設定。
+**役割**: ルートの `CMakeLists.txt` が `include()` する共通設定と、ターゲットが `cmake -P` で実行するスクリプト。
 
 | ファイル | 内容 |
 |---------|------|
-| `cmake/CompilerOptions.cmake` | 警告設定、C++20 の指定、共通のコンパイルオプション |
+| `cmake/CompilerOptions.cmake` | コンパイラの検査（Clang 20 以上）、警告設定、C++20 の指定、共通のコンパイルオプション |
+| `cmake/Uninstall.cmake` | `uninstall` ターゲットが `cmake -P` で実行するスクリプト。install の記録にあるファイルを消す |
 | `cmake/FindFUSE3.cmake` | `libfuse3` を見つけて `FUSE3::FUSE3` インポートターゲットを作る。`pkg_check_modules` ではなく `find_path`/`find_library` を使う（devcontainer に `pkg-config` バイナリが無いため、`fuse3.pc` があっても `pkg_check_modules` は使えない） |
 
 **検査のためのフラグをここに置かない。**カバレッジ計装 (A-19)、
@@ -172,7 +182,7 @@ include/blurayfs/udf/volume_probe.hpp   ←→   src/udf/volume_probe.cpp
 `CMAKE_CXX_CLANG_TIDY` へ直接渡す。プロジェクト側の CMake コードに
 依存を持たせないためである（[architecture.md](architecture.md) の該当 ADR）。
 
-`cmake/` に置くのは、`dev` と `release` の両構成に共通して必要な設定に限る。
+`cmake/` に置くのは、`dev` と `release` の両構成に共通して必要な設定とスクリプトに限る。
 
 ### scripts/
 
@@ -181,8 +191,6 @@ include/blurayfs/udf/volume_probe.hpp   ←→   src/udf/volume_probe.cpp
 何を置き何を置かないかの規則は [CLAUDE.md](../../CLAUDE.md)「実行スクリプト（`scripts/`）」
 が定める。本書はファイルの一覧を持つ。
 
-性質の違う 2 種類が入っており、**手順を所有する文書が種類ごとに異なる**。
-
 | ファイル | 内容 | 手順の所有文書 |
 |---------|------|--------------|
 | `scripts/format.sh` | clang-format の一括適用。対象が 0 件のときは何もせず終了コード 0 で終える | [process-guidelines.md](../process-guidelines.md) |
@@ -190,8 +198,6 @@ include/blurayfs/udf/volume_probe.hpp   ←→   src/udf/volume_probe.cpp
 | `scripts/coverage.sh` | 構造カバレッジの計装ビルド・テスト実行・5 ゲート判定を行う。`structural-coverage` スキルのスクリプトを呼ぶだけの入口 | 同上 |
 | `scripts/sanitize.sh` | ASan/UBSan と TSan でテストを実行する。`sanitizers` スキルのスクリプトを呼ぶだけの入口 | 同上 |
 | `scripts/traceability.sh` | テスト仕様書の行と `tests/` のテストの対応を検査する。`test-traceability` スキルのスクリプトを呼ぶだけの入口 | 同上 |
-| `scripts/claude-backup.sh` | devcontainer のリビルド前に Claude Code の状態を `unversioned/` へ退避する | [devcontainer-rebuild.md](../devcontainer-rebuild.md) |
-| `scripts/claude-restore.sh` | 退避した状態をリビルド後に復元する | 同上 |
 
 ### tools/
 
@@ -255,7 +261,7 @@ include/blurayfs/udf/volume_probe.hpp   ←→   src/udf/volume_probe.cpp
 
 | 種別 | 配置先 | 命名 | 例 |
 |------|--------|------|-----|
-| ヘッダ | `include/blurayfs/<layer>/` | `snake_case.hpp` | `volume_probe.hpp` |
+| ヘッダ | `include/rurifs/<layer>/` | `snake_case.hpp` | `volume_probe.hpp` |
 | 実装 | `src/<layer>/` | `snake_case.cpp` | `volume_probe.cpp` |
 | 非公開ヘッダ | `src/<layer>/` | `snake_case.hpp` | `descriptor_layout.hpp` |
 | `main` | `src/<layer>/` | `main.cpp` | `src/dump/main.cpp`、`src/fuse/main.cpp` |
@@ -276,9 +282,16 @@ include/blurayfs/udf/volume_probe.hpp   ←→   src/udf/volume_probe.cpp
 | E2E テスト | `tests/e2e/` | `<シナリオ>_test.cpp` | `tests/e2e/mount_and_read_test.cpp` |
 | テスト支援 | `tests/support/<用途>/` | `snake_case.hpp` / `.cpp` | `tests/support/image/image_builder.hpp` |
 
-**ユニットテストは対象と 1 対 1 に対応させる**。`src/udf/volume_probe.cpp` に対して
-`tests/unit/udf/volume_probe_test.cpp` が必ず存在する。構造カバレッジ 100% が必達要件であり、
+**ユニットテストは対象ごとに `<対象>_test.cpp` を置く**。例えば `src/udf/volume_probe.cpp` に対して
+`tests/unit/udf/volume_probe_test.cpp` を置く。構造カバレッジ 100% が必達要件であり、
 どのファイルが未検証かをディレクトリ構造の差分で発見できるようにするためである。
+同じ名前のテストを置かないのは、次の 2 つに限る。
+
+- 別の対象のテストと一緒に確かめるもの。[test-specification.md](test-specification.md)「番号体系」の表の対象の欄に、ファイル名を書く
+- 実行バイナリにだけリンクする翻訳単位（`main.cpp` と、`make_device_opener()` のテスト用でない定義）。E2E テストで確かめる
+
+1 つのクラスのテストが大きくなったときは、観点で `<対象>_<観点>_test.cpp` に分けてよい。
+分けたファイルも、対象と同じ `tests/unit/` のサブディレクトリに置く。
 
 **死亡テストの区分は廃止した**（[architecture.md](architecture.md) A-22）。
 事前条件を持つ API を作らなくなり、検証する対象が無くなったためである。
@@ -294,15 +307,15 @@ include/blurayfs/udf/volume_probe.hpp   ←→   src/udf/volume_probe.cpp
 |------|--------|------|
 | ビルド定義 | ルート / `src/` / `tests/` / `tests/unit/` / `tests/integration/` / `tests/e2e/` の 6 箇所のみ | `CMakeLists.txt` |
 | ビルド構成 | ルート | `CMakePresets.json` |
-| CMake モジュール | `cmake/` | `PascalCase.cmake` |
+| CMake モジュール・スクリプト | `cmake/` | `PascalCase.cmake` |
 | 静的解析 | ルートと、検査を外すディレクトリ（一覧は [architecture.md](architecture.md)「ディレクトリ単位の無効化」） | `.clang-tidy` |
 | コード整形 | ルート | `.clang-format` |
 | コミット前・push 前フック | ルート | `.pre-commit-config.yaml` |
+| エディタ | `.vscode/` | `settings.json`（`build/` の `compile_commands.json` を参照させる） |
 
 **`CMakeLists.txt` を限られた箇所に置く理由**: ターゲットとディレクトリが 1 対 1 でないためである。
-`blurayfs_core` は `src/fs/` `src/udf/` `src/block/` `src/device/` の 4 ディレクトリにまたがる
-（[architecture.md](architecture.md) 「ターゲット定義」。`src/fs/` は翻訳単位を持たない間、
-ソースの列挙には現れない）。ディレクトリごとに `CMakeLists.txt` を置くと、
+`rurifs_core` は `src/fs/` `src/udf/` `src/block/` `src/device/` の 4 ディレクトリにまたがる
+（[architecture.md](architecture.md) 「ターゲット定義」）。ディレクトリごとに `CMakeLists.txt` を置くと、
 1 つのターゲットの定義が 4 ファイルに分散して追えなくなる。
 
 **`tests/unit/` と `tests/integration/` が例外である理由**: `structural-coverage` スキルが
@@ -339,7 +352,7 @@ include/blurayfs/udf/volume_probe.hpp   ←→   src/udf/volume_probe.cpp
 ### ディレクトリ名
 
 - **レイヤーディレクトリ**: レイヤー名の短縮形、snake_case、単数形
-  （`fuse/` `fs/` `udf/` `block/` `device/` `common/` `dump/`）
+  （`fuse/` `fs/` `udf/` `block/` `device/` `common/` `dump/` `format/` `umount/`）
 - 一般的なガイドは複数形を推奨するが、本プロジェクトは**レイヤー名をそのまま使う**。
   `fs/` に対して `fss/` のようなディレクトリ名を作らない
 - **機能ディレクトリ**（`tests/integration/` 配下など）: snake_case（`dump/`）
@@ -348,7 +361,7 @@ include/blurayfs/udf/volume_probe.hpp   ←→   src/udf/volume_probe.cpp
 
 - ヘッダ / 実装: `snake_case.hpp` / `snake_case.cpp`。拡張子は `.hpp` / `.cpp` に統一し、
   `.h` / `.cc` / `.cxx` を使わない
-- テスト: `<対象>_test.cpp`
+- テスト: `<対象>_test.cpp`（観点で分けたものは `<対象>_<観点>_test.cpp`）
 - CMake モジュール: `PascalCase.cmake`（CMake 組み込みモジュールの慣習に合わせる）
 - スクリプト: `snake_case.sh`
 
@@ -358,36 +371,59 @@ include/blurayfs/udf/volume_probe.hpp   ←→   src/udf/volume_probe.cpp
 
 機能設計書が定義したクラスの配置先。新規クラスを追加するときは、この表に行を足す。
 
-### src/common/ ・ include/blurayfs/common/
+### src/common/ ・ include/rurifs/common/
 
 | ファイル | 内容 |
 |---------|------|
-| `types.hpp` / `.cpp` | `Lba` `Ino` `LogicalBlockAddress` `Extent` `EntityId` `Timestamp` などの基本型 |
+| `checksum.hpp` / `.cpp` | `Crc32c` / `crc32c()` / `crc64()`（ホスト側ジャーナルの検査値） |
+| `types.hpp` / `.cpp` | `Lba` `Ino` `LogicalBlockAddress` `PhysicalExtent` `FileExtent` `EntityId` `Timestamp` `RawExtendedAttribute` `ExtendedAttributeSpaces` などの基本型 |
 | `result.hpp` / `.cpp` | `Result<T>` / `Result<void>`。`.cpp` は右辺値修飾オーバーロードが呼べないことと `Error` のムーブ構築が `noexcept` であることを表明する `static_assert`、およびその検証用コンセプトだけを持ち、関数を持たない |
 | `error.hpp` / `.cpp` | `ErrorCode` / `Error` |
 | `parse_failure.hpp` / `.cpp` | `ParseFailure` / `ParseFailureLog` / `FailureAction` |
 | `logger.hpp` / `.cpp` | `Logger` / `Sink` 階層 |
 | `statistics.hpp` / `.cpp` | `Statistics` / `StatisticsView` |
-| `file_mode.hpp` / `.cpp` | `inode_mode_of()`（File Type と Permissions から `st_mode` を組み立てる） |
+| `file_mode.hpp` / `.cpp` | `inode_mode_of()`（File Type と Permissions から `st_mode` を組み立てる） / `udf_permissions_of()`（`st_mode` から Permissions を組み立てる） |
 | `version.hpp` / `.cpp` | `kVersion`（`--version` で出す版の文字列） |
+| `mount_table.hpp` / `.cpp` | `MountEntry` / `parse_mount_table()` / `read_mount_table()` / `mount_at()`（今のマウントの一覧） |
+| `unmount_report.hpp` / `.cpp` | `UnmountOutcome` / `message_of()` / `new_mount_source()` / `unmount_endpoint_name()`（アンマウントの結果の文と、取り付け元・接続口の名前） |
+| `socket_calls.hpp` / `posix_socket_calls.cpp` | `SocketCalls`（UNIX ソケットの操作の抽象） / `PosixSocketCalls` / `ScopedFd` / `PeerProcess` |
 
-### src/device/ ・ include/blurayfs/device/
+### src/device/ ・ include/rurifs/device/
 
 | ファイル | 内容 |
 |---------|------|
-| `optical_device.hpp` | `OpticalDevice`（抽象インターフェース） / `CommandOutcome` / `DeviceCapabilities` |
+| `optical_device.hpp` / `.cpp` | `OpticalDevice`（抽象インターフェース） / `CommandOutcome` / `DeviceCapabilities` と、SCSI の多バイト整数を読み書きする関数 |
 | `scsi_optical_device.hpp` / `.cpp` | `ioctl(SG_IO)` による実ドライブ実装 |
-| `image_optical_device.hpp` / `.cpp` | 仮想ディスクイメージ実装。エラー注入 (F-06) を持つ |
+| `device_opener.hpp` / `.cpp` | `DeviceOpener`（抽象） / `ScsiDeviceOpener` と、`make_device_opener()` の宣言 |
+| `make_device_opener.cpp` | `make_device_opener()` のテスト用でない定義（`ScsiDeviceOpener` を返す）。どのライブラリにも入れず、テスト用でない 3 つの実行バイナリにだけリンクする |
 | `device_io_lock.hpp` / `.cpp` | `DeviceIoLock` / `DeviceSession` |
 | `unit_attention_budget.hpp` / `.cpp` | `UnitAttentionBudget` |
 | `ready_waiter.hpp` / `.cpp` | `ReadyWaiter` / `WaitClock`（レディ待ち。F-17） |
 | `system_calls.hpp` / `posix_system_calls.cpp` | `SystemCalls`（`open` / `close` / `ioctl` / `stat` の抽象）と POSIX 実装。テストから差し替える |
+| `file_calls.hpp` | `FileCalls` / `PosixFileCalls` / `FileStatus`（ホストのファイル操作の抽象。POSIX 実装は `posix_system_calls.cpp` に置く） |
 | `media_info.hpp` / `.cpp` | `MediaInfo` / `MediaType` / `DiscStatus` と、その文字列化。Current Profile の対応表もここが持つ |
-| `media_probe.hpp` / `.cpp` | `identify_media` / `count_free_blocks`（ドライブにメディアの情報と空きを問い合わせる非メンバ関数） |
+| `media_probe.hpp` / `.cpp` | `identify_media` / `identify_profile` / `count_free_blocks`（ドライブにメディアの情報と空きを問い合わせる非メンバ関数） |
 | `medium_watch.hpp` / `.cpp` | `MediumWatch`（イジェクト抑止の状態とメディア交換の検出） |
+| `recovered_blocks.hpp` / `.cpp` | `RecoveredBlocks` / `RecoveredBlock`（異常終了のときにメタデータの上書きの途中だった ECC ブロックの中身を、ディスクに書くまで持つ） |
+| `cached_writes.hpp` / `.cpp` | `CachedWrites`（記録されたことを確かめていない書き込みの状態） |
 | `sense_data.hpp` / `.cpp` | `SenseData` |
 
-### src/block/ ・ include/blurayfs/block/
+### src/virtual_disc/ ・ include/rurifs/virtual_disc/
+
+ライブラリ `rurifs_virtual_disc`。ユニット・統合テストの実行バイナリと、テスト用のプログラムがリンクする。テスト用でないプログラムはリンクしない（[architecture.md](architecture.md) A-25）。
+
+| ファイル | 内容 |
+|---------|------|
+| `image_optical_device.hpp` / `.cpp` | 仮想ディスクイメージ実装。エラー注入 (F-06) と、記録・物理フォーマットの模擬を持つ |
+| `image_buffer.hpp` / `.cpp` | `ImageBuffer`（仮想ディスクのイメージの入れ物。匿名の `mmap` で確保する） |
+| `drive_write_buffer.hpp` / `.cpp` | `DriveWriteBuffer` / `BufferedExtent`（仮想ディスクが模擬するドライブの内蔵バッファ） |
+| `drive_formatter.hpp` / `.cpp` | `DriveFormatter` / `FormatPoll`（仮想ディスクが模擬する物理フォーマットの進み方） |
+| `media_state_file.hpp` / `.cpp` | 仮想ディスクの状態のファイルの書式（`format_media_state()` / `parse_media_state()`） |
+| `image_file.hpp` / `.cpp` | 仮想ディスクのイメージファイルを読む・開く・記録を書き戻す（`load_image_file()` / `open_image_device()` / `ImageFileWriter`） |
+| `image_device_opener.hpp` / `.cpp` | `ImageDeviceOpener`（仮想ディスクのイメージファイルを開く `DeviceOpener`） |
+| `make_device_opener.cpp` | `make_device_opener()` のテスト用の定義（`ImageDeviceOpener` を返す） |
+
+### src/block/ ・ include/rurifs/block/
 
 | ファイル | 内容 |
 |---------|------|
@@ -399,62 +435,120 @@ include/blurayfs/udf/volume_probe.hpp   ←→   src/udf/volume_probe.cpp
 | `recorded_range_map.hpp` / `.cpp` | `RecordedRangeMap` / `RecordedTrack` |
 | `retrying_block_reader.hpp` / `.cpp` | `RetryingBlockReader` |
 
-### src/udf/ ・ include/blurayfs/udf/
+### src/udf/ ・ include/rurifs/udf/
 
 | ファイル | 内容 |
 |---------|------|
 | `volume_probe.hpp` / `.cpp` | `VolumeProbe` / `VolumeLayout` / `VolumeAcceptance` |
 | `descriptor.hpp` / `.cpp` | `DescriptorFactory` / `Descriptor` 階層 / `DescriptorTag` |
+| `descriptor_writer.hpp` / `.cpp` | `DescriptorWriter`（ボリューム構造とファイル構造の descriptor を値からバイト列へ書き出す） |
+| `disc_layout.hpp` / `.cpp` | `DiscLayout` / `compute_disc_layout()` / `data_start_block_of()`（BD-R / BD-RE の配置の計算） |
+| `format_image.hpp` / `.cpp` | `FormatRegion` / `FormatIdentity` / `build_format_regions()`（論理フォーマットで記録するバイト列の組み立て） |
+| `logical_formatter.hpp` / `.cpp` | `LogicalFormatter`（論理フォーマットの記録） |
 | `byte_reader.hpp` / `.cpp` | `ByteReader` |
 | `partition_mapper.hpp` / `.cpp` | `PartitionMapper` / `MetadataPartition` |
 | `directory_tree_builder.hpp` / `.cpp` | `DirectoryTreeBuilder` |
 | `allocation_descriptor_reader.hpp` / `.cpp` | `AllocationDescriptorReader` / `IcbEntry` |
 | `icb_reader.hpp` / `.cpp` | `read_icb_descriptor()` / `icb_fields_of()`（File Entry / Extended File Entry の共通の読み出し）、`to_time_point()`（日時の UTC への変換） |
-| `extended_attribute.hpp` / `.cpp` | `RawExtendedAttribute` / `ExtendedAttributeParser`（Extended Attributes Space のバイト列を属性の列へ解く） |
-| `extended_attribute_reader.hpp` / `.cpp` | `ExtendedAttributeReader` / `ExtendedAttributeSpaces`（2 つの Extended Attributes Space を読む） |
+| `extended_attribute.hpp` / `.cpp` | `ExtendedAttributeParser`（Extended Attributes Space のバイト列を属性の列へ解く） |
+| `extended_attribute_reader.hpp` / `.cpp` | `ExtendedAttributeReader`（2 つの Extended Attributes Space を読む） |
 | `xattr_mapper.hpp` / `.cpp` | `XattrMapper`（`RawExtendedAttribute` を `XattrEntry` へ写す） |
-| `format_support.hpp` / `.cpp` | `FormatSupport` / `classify_format()`（F-04 の対応範囲の判定） |
+| `xattr_space.hpp` / `.cpp` | `with_xattr()` / `new_xattr_spaces()` / `encode_xattr_attribute()` / `stamp_attribute_header()` / `attribute_icb_entry()` / `AttributePiece`（Extended Attributes Space の組み直しと Extended Attribute ICB の Extended File Entry） |
+| `free_space.hpp` / `.cpp` | `FreeSpaceMap` / `FreeSpace` / `FreeSpaceSpan` / `GapUsage` / `PartialEccBlock` / `BlockBits` / `take_blocks()` / `write_once_free_space_of()` / `metadata_last_lba_of()` / `first_free_run()` / `rewrite_runs()`（partition の空き領域を ECC ブロック単位で割り当てる） |
+| `block_placer.hpp` / `.cpp` | `BlockPlacer` / `FreshRanges` / `FreshSource` / `PlacementSpace` / `PlacedSpot` / `EccBatch` / `write_order()`（使っている ECC ブロックの空いたブロックから新しいメタデータの置き場所を選び、全体が空いた ECC ブロックをどこから使うかを決める） |
+| `track_space.hpp` / `.cpp` | `TrackSpace` / `TrackRun` / `TrackRole`（BD-R のトラックごとの NWA と空きを持ち、追記の書き先を返してトラックを分割する） |
+| `block_set.hpp` / `.cpp` | `BlockRange` / `BlockSet`（partition の中のブロックの集合） |
+| `reclaim_candidates.hpp` / `.cpp` | `BlockCandidates` / `CandidateSet` / `RecordedBitmap` / `BitmapChange` / `ReferenceFilter`（空きに戻す候補） |
+| `overwrite_observer.hpp` | `OverwriteObserver` / `EccImage`（ヘッダのみ。メタデータの上書きをホスト側ジャーナルへ知らせる） |
+| `journal_key.hpp` / `.cpp` | `MetadataEntries` / `metadata_entries_of()` と、識別鍵を作る・符号化する・探す・読む関数（`JournalKey` の型は `common/types.hpp`） |
+| `metadata_committer.hpp` / `.cpp` | `MetadataCommitter` / `CommitRequest` / `CommitTargets` / `DataArea` / `commit_targets_of()` / `write_once_targets_of()` / `bitmap_areas_of()`（メタデータの変更を BD-R / BD-RE へ記録する） |
+| `metadata_reads.hpp` / `.cpp` | `MetadataReads`（記録の前に読むメタデータを、位置の順にまとめて読む） |
+| `free_space_reader.hpp` / `.cpp` | `FreeSpaceReader`（Unallocated Space Bitmap と Metadata Bitmap File を読む） |
+| `format_support.hpp` / `.cpp` | `FormatSupport` / `classify_format()`（F-04 の対応範囲の判定）、`WriteSupport` / `classify_write_support()`（`-o ro` でないマウントで、rurifs が記録できるかの判定） |
 | `pathname.hpp` / `.cpp` | `decode_pathname()`（Path Component の列を `/` 区切りの経路へ復元する） |
 | `crc_ccitt.hpp` / `.cpp` | `crc_ccitt` |
 | `osta_compressed_unicode.hpp` / `.cpp` | `OstaCompressedUnicode` |
 | `tree_build_pipeline.hpp` / `.cpp` | `TreeBuildPipeline` / `TreeBuildConfig` / `TreeBuildStage` / `TreeBuildFailure` / `TreeBuildWiring` / `TreeStartAcceptance`（`MountLifecycle`と`DumpCli`が共有するツリー構築の部品の組み立てと、読むセッションを選ぶ検査） |
 
-### src/fs/ ・ include/blurayfs/fs/
+### src/fs/ ・ include/rurifs/fs/
 
 | ファイル | 内容 |
 |---------|------|
 | `file_system.hpp` / `.cpp` | `FileSystem` / `Segment` / `DirSpan` / `FsStat` |
-| `metadata_tree.hpp` / `.cpp` | `MetadataTree` / `Node` / `InodeAttr` / `DirEntry` / `FileContent` / `Snapshot` / `SnapshotSource` |
+| `metadata_tree.hpp` / `.cpp` | `MetadataTree` / `Node` / `InodeAttr` / `DirEntry` / `DirectoryName` / `FileContent` / `Snapshot` / `SnapshotSource` |
 | `inode_allocator.hpp` | `InodeAllocator`（ヘッダのみ。`.cpp` を持たない） |
 | `request_context.hpp` | `RequestContext`（ヘッダのみ。要求元の資格情報とログの受け渡し） |
-| `xattr_view.hpp` / `.cpp` | `XattrView` |
+| `xattr_view.hpp` / `.cpp` | `XattrView` / `collect_xattrs()` |
+| `xattr_editor.hpp` / `.cpp` | `XattrEditor` / `XattrSetMode` / `attribute_room()`（`setxattr`・`removexattr`を RAM 上のバージョンに反映する） |
+| `posix_acl.hpp` / `.cpp` | `AclEntry` と、POSIX ACL の xattr の値を解き許可ビットと対応させる関数 |
 | `attr_policy.hpp` / `.cpp` | `AttrPolicy` |
 | `read_ahead.hpp` / `.cpp` | `ReadAhead` / `ReadAheadRange` |
+| `dirty_layer.hpp` / `.cpp` | `DirtyLayer`（書き込んだ内容を、ディスクへ書き出すまで RAM に持つ dirty 層） |
+| `tree_writer.hpp` / `.cpp` | `TreeWriter` / `EditGuard` / `Recording` / `NamespaceChange` / `EntryEdit` / `RecordOutcome` / `UnrecordedLoad`（メタデータツリーの公開済みのバージョンのうち、まだ記録していない変更を記録する。編集のロック） |
+| `space_account.hpp` / `.cpp` | `SpaceAccount` / `PlacedReservation`（使える空きを、メモリの上の値だけで数える） |
+| `flusher.hpp` / `.cpp` | `Flusher`（dirty 層の内容をディスクへ書き出す） |
+| `flush_plan.hpp` / `.cpp` | `FlushTrigger` / `SpaceNeed` / `FlushRange` / `PlannedRange` / `DataPlacement` / `TailSlot` / `FilePlan` / `EccDemand` と、書き出す範囲とエクステントの列を決める関数 |
+| `flush_failures.hpp` / `.cpp` | `FlushFailures`（書き出しに失敗した後に、書き直す・待つ・断るを決める状態） |
+| `commit_load.hpp` / `.cpp` | `CommitLoad` / `WriteLimits` / `CommitWrites` / `changed_list_blocks()`（選んだ変更を 1 回で記録するときの `WRITE(12)` の数を数える） |
+| `flush_selection.hpp` / `.cpp` | 書き出しの契機・眠る期限・書くファイル・記録する `NamespaceChange` を、写した状態から決める関数 |
+| `attr_change.hpp` | `AttrChange` / `FallocateMode`（`FileEditor` とホスト側ジャーナルのレコードが使う） |
+| `file_editor.hpp` / `.cpp` | `FileEditor`（`setattr` と `fallocate(2)` を RAM 上のバージョンと dirty 層に反映する） |
+| `extent_edit.hpp` / `.cpp` | `ByteRange` と、エクステントの列を編集し、調べる関数 |
+| `namespace_editor.hpp` / `.cpp` | `NamespaceEditor` / `NewOwner` / `RenameMode`（名前空間の操作を RAM 上のバージョンに反映する） |
+| `journal_format.hpp` / `.cpp` | ジャーナルのレコードの値型と、`.seg` との変換。`EncodedRecord`（ファイルに書く 1 件を、部分の並びで持つ） |
+| `disc_state.hpp` / `.cpp` | `DiscStateSource` と、ディスクの照合の状態を取る・差し替える・比べる関数 |
+| `journal_store.hpp` / `.cpp` | `JournalStore`（ジャーナルのファイルの作成・読み書き・削除） |
+| `journal_sink.hpp` | `JournalSink`（ヘッダのみ） |
+| `journal.hpp` / `.cpp` | `Journal` / `KeyRecorder` |
+| `journal_recovery.hpp` / `.cpp` | `RecoveryResult` / `recover_journal()` |
+| `replay_selection.hpp` / `.cpp` | `select_replayed()` / `ReplacedParts`（ジャーナルから戻すレコードと、後のレコードで無くなる部分） |
+| `journal_replayer.hpp` / `.cpp` | `JournalReplayer` / `ReplayOutcome` |
 | `unrecorded_check.hpp` / `.cpp` | `refers_to_unrecorded()` / `find_files_referencing_unrecorded()` / `report_files_referencing_unrecorded()` / `UnrecordedFiles`（記録済み範囲の外を指すファイルの判定と、マウント時の一括検証。F-19） |
 
-### src/fuse/ ・ include/blurayfs/fuse/
+### src/fuse/ ・ include/rurifs/fuse/
 
 | ファイル | 内容 |
 |---------|------|
-| `main.cpp` | `blurayfs` の `main`。`fuse_lowlevel_ops` に登録する関数（`on_xxx`）・`operations()`・`LibfuseReplySink`・セッション駆動ロジック（ヘッダなし。`fuse_req_t` を実体化するコードはここに閉じる） |
+| `main.cpp` | `rurifs` の `main`。`fuse_lowlevel_ops` に登録する関数（`on_xxx`）・`operations()`・`LibfuseReplySink`・セッション駆動ロジック（ヘッダなし。`fuse_req_t` を実体化するコードはここに閉じる） |
 | `fuse_adapter.hpp` / `.cpp` | `FuseAdapter`（`do_xxx` ハンドラの本体）/ `ReplySink`（抽象）/ `Caller` / `parse_cap_sys_admin()` / `negotiate_want()` / `configure_connection()` |
-| `errno_map.hpp` / `.cpp` | `ErrorCode` → errno のマッピング。**`ErrorCode` から errno への変換を書いてよい唯一の場所**（デバイスレイヤーが `<errno.h>` に依存する理由は対象外。architecture.md「errno への変換責務」節を参照） |
+| `errno_map.hpp` / `.cpp` | `ErrorCode` → errno のマッピング。**`ErrorCode` から errno への変換を書いてよい唯一の場所**（デバイスレイヤー・共通基盤の `PosixSocketCalls`・`rurifs-umount` 専用コードが `<errno.h>` に依存する理由は対象外。architecture.md「errno への変換責務」節を参照） |
 | `mount_options.hpp` / `.cpp` | `MountOptions`（`-o` の解析・既定値・`--help`・`--version`・`build_fuse_args()`） |
 | `mount_lifecycle.hpp` / `.cpp` | `MountLifecycle` / `FileSystemHandle` / `MountState` / `KernelCacheNotifier` |
 | `mount_diagnostics.hpp` / `.cpp` | `describe_mount_failure()`（マウント失敗時の stderr メッセージ。F-14） |
+| `unmount_endpoint.hpp` / `.cpp` | `UnmountEndpoint` / `open_unmount_endpoint()` / `unmount_outcome_of()`（アンマウントの結果を `rurifs-umount` へ知らせる接続口） |
+| `mount_journal.hpp` / `.cpp` | `PreparedJournal` / `JournalAttempt` / `recover_leftover_journal()` / `settle_journal()` / `has_journal_to_apply()` / `warn_leftover_journal()` / `attach_journal_to()` / `start_journal()` / `journal_not_applied()` / `disc_not_recovered()`（残っていたジャーナルを当て、続けて使うジャーナルを決めて始める） |
 
-### src/dump/ ・ include/blurayfs/dump/
+### src/dump/ ・ include/rurifs/dump/
 
 | ファイル | 内容 |
 |---------|------|
-| `main.cpp` | `blurayfs-dump` の `main`。`DumpCli` を呼ぶだけの薄いラッパー（ヘッダなし） |
+| `main.cpp` | `rurifs-dump` の `main`。`DumpCli` を呼ぶだけの薄いラッパー（ヘッダなし） |
 | `dump_cli.hpp` / `.cpp` | `DumpCli` / `ParsedCommand` |
-| `reporter.hpp` / `.cpp` | `Reporter`（抽象） / `DumpOptions` / `DumpResult` / `Section` / `Format` / `TargetKind` |
+| `reporter.hpp` / `.cpp` | `Reporter`（抽象） / `DumpOptions` / `DumpResult` / `CapacityStats` / `Section` / `Format` |
 | `text_reporter.hpp` / `.cpp` | `TextReporter` |
 | `json_reporter.hpp` / `.cpp` | `JsonReporter` |
 | `json_writer.hpp` / `.cpp` | `JsonWriter` |
 | `descriptor_layout.hpp` / `.cpp` | `annotate_block()`（`--hexdump --annotate` が、ブロックの中の descriptor をフィールドごとに解釈する） |
+| `journal_report.hpp` / `.cpp` | `report_journal()`（`--journal=` のレコードの一覧の出力） |
+| `capacity.hpp` / `.cpp` | `compute_capacity()`（BD-R の容量の消費を、ツリーと記録済み範囲から求める） |
 | `tree_view.hpp` / `.cpp` | `TreeView` / `build_tree_view()`（`MetadataTree` を表示用ツリーへ写す） / `build_xattr_target()` / `build_xattr_dump()` |
+
+### src/format/ ・ include/rurifs/format/
+
+| ファイル | 内容 |
+|---------|------|
+| `main.cpp` | `rurifs-format` の `main`。`FormatCli` を呼ぶだけの薄いラッパー（ヘッダなし） |
+| `format_cli.hpp` / `.cpp` | `FormatCli` / `FormatOptions` / `ParsedFormatCommand` |
+| `disc_formatter.hpp` / `.cpp` | `DiscFormatter`（判定と段階の実行） |
+| `format_progress.hpp` / `.cpp` | `FormatProgress`（段階と進捗の表示） |
+
+### src/umount/ ・ include/rurifs/umount/
+
+| ファイル | 内容 |
+|---------|------|
+| `main.cpp` | `rurifs-umount` の `main`。`UmountCli` を呼ぶだけの薄いラッパー（ヘッダなし） |
+| `umount_cli.hpp` / `.cpp` | `UmountCli` / `ParsedUmountCommand` |
+| `umount_calls.hpp` / `posix_umount_calls.cpp` | `UmountCalls`（アンマウントに使うシステムコールの抽象） / `PosixUmountCalls` |
 
 ---
 
@@ -468,7 +562,7 @@ include/blurayfs/udf/volume_probe.hpp   ←→   src/udf/volume_probe.cpp
    **ここに載っていないクラスを実装から作り始めない**
 2. どのレイヤーに属するかを [architecture.md](architecture.md) の責務表で決める。
    既存レイヤーのどれにも収まらない場合は、配置を決める前に同書のレイヤー構成を見直す
-3. `include/blurayfs/<layer>/` と `src/<layer>/` に同名のファイルを作る
+3. `include/rurifs/<layer>/` と `src/<layer>/` に同名のファイルを作る
 4. `tests/unit/<layer>/` に `<対象>_test.cpp` を作る
 5. `src/CMakeLists.txt` と `tests/CMakeLists.txt` のソース列挙に追加する
 6. 本書の「クラスとファイルの対応」に行を足す
@@ -490,7 +584,7 @@ src/udf/
     └── extended_file_entry.cpp
 ```
 
-サブディレクトリを作っても名前空間は `blurayfs` のままとし、階層を深くしない。
+サブディレクトリを作っても名前空間は `rurifs` のままとし、階層を深くしない。
 ディレクトリは物理的な整理であり、名前空間はそれを写さない（前述「ディレクトリと名前空間の対応」）。
 
 これは純粋に物理的な整理であり、クラスの責務もレイヤーも変わらないため、
@@ -505,14 +599,3 @@ src/udf/
 改訂を伴う**。前者にはその読み替え・処理がなぜ安全かという設計意図を、後者には
 `.clang-tidy` の抑制表に新しいディレクトリの行を追加する。判断基準は「なぜ切り出すか」
 であり、ファイル数の多寡ではない。
-
-### P1（書き込み対応）で増えるもの
-
-現時点で予定しているディレクトリの追加は次のとおり。いずれも
-[functional-design.md](functional-design.md) に書き込みフローの設計が入るのが先であり、
-本書の改訂はそれを受けて行う。
-
-| 追加予定 | 内容 | 根拠 | 先に必要な改訂 |
-|---------|------|------|--------------|
-| `src/fs/` 内のファイル追加 | dirty 層（書き込みバッファ） | F-25 / F-26 | functional-design.md（既存レイヤー内のため architecture.md は不要） |
-| `src/journal/` | ホスト側ジャーナル | F-30（P2）。MVP では作らない | functional-design.md と **architecture.md**（既存 6 レイヤーのどこにも属さないため、レイヤー構成の決定が要る） |

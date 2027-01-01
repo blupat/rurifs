@@ -41,7 +41,7 @@
 #      export では算出できない)
 #
 # 【このスクリプトの責務】
-# 本スクリプトは外部コマンド(llvm-profdata-20 / llvm-cov-20 / find)の呼び出しと、
+# 本スクリプトは外部コマンド(llvm-profdata / llvm-cov / find)の呼び出しと、
 # その結果ファイルを各Pythonスクリプトへ受け渡すオーケストレーションに徹する。
 # 集計・判定・文字列/数値処理といった処理ロジックは、レビュー容易性のためすべて
 # Python側に置く(bashにawk・sed・bash算術による判定を書かない)。
@@ -94,7 +94,7 @@ fi
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
-llvm-profdata-20 merge -o "${PROFDATA}" "${PROFRAW_DIR}"/*.profraw
+llvm-profdata merge -o "${PROFDATA}" "${PROFRAW_DIR}"/*.profraw
 
 mapfile -t UNIT_BINS < <(find "${BUILD_DIR}/tests/unit" -maxdepth 1 -type f -executable -name '*_test' | sort)
 
@@ -113,13 +113,13 @@ done
 # 情報源の取得
 # ============================================================================
 
-llvm-cov-20 show "${FIRST_BIN}" "${OBJECT_ARGS[@]}" \
+llvm-cov show "${FIRST_BIN}" "${OBJECT_ARGS[@]}" \
   -instr-profile="${PROFDATA}" \
   --show-branches=count --show-mcdc \
   "${COVERAGE_SOURCE_FILES[@]}" \
   > "${WORK_DIR}/show.txt"
 
-llvm-cov-20 export "${FIRST_BIN}" "${OBJECT_ARGS[@]}" \
+llvm-cov export "${FIRST_BIN}" "${OBJECT_ARGS[@]}" \
   -instr-profile="${PROFDATA}" \
   --summary-only \
   "${COVERAGE_SOURCE_FILES[@]}" \

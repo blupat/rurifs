@@ -1,4 +1,4 @@
-#include "blurayfs/block/retrying_block_reader.hpp"
+#include "rurifs/block/retrying_block_reader.hpp"
 
 #include <gtest/gtest.h>
 
@@ -10,12 +10,12 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/device/sense_data.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::uint64_t kTotalBlocks = 1024;
@@ -136,6 +136,23 @@ TEST(RetryingBlockReaderTest, BackoffDoublesBetweenAttempts) {
   ASSERT_NE(result.error_if_failed(), nullptr);
   const std::vector<std::chrono::milliseconds> expected{
       std::chrono::milliseconds{10}, std::chrono::milliseconds{20}, std::chrono::milliseconds{40}};
+  EXPECT_EQ(sleep_log(), expected);
+}
+
+// TU-28-20
+TEST(RetryingBlockReaderTest, WaitsAccordingToTheDefaultConfig) {
+  Harness harness;
+  inject_always(harness.device, medium_error());
+  RetryingBlockReader reader = harness.make_reader(RetryingBlockReader::Config{});
+  std::vector<std::byte> out(kLogicalBlockSize);
+
+  DeviceSession session = harness.lock.begin_session("read");
+  const Result<BlockReadOutcome> result = reader.read(session, 5, 1, out);
+
+  ASSERT_NE(result.error_if_failed(), nullptr);
+  const std::vector<std::chrono::milliseconds> expected{std::chrono::milliseconds{100},
+                                                        std::chrono::milliseconds{200},
+                                                        std::chrono::milliseconds{400}};
   EXPECT_EQ(sleep_log(), expected);
 }
 
@@ -329,4 +346,4 @@ TEST(RetryingBlockReaderTest, ReadsSeveralEccBlocksWithOneCommand) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

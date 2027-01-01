@@ -1,4 +1,4 @@
-#include "blurayfs/common/parse_failure.hpp"
+#include "rurifs/common/parse_failure.hpp"
 
 #include <gtest/gtest.h>
 
@@ -8,10 +8,10 @@
 #include <set>
 #include <string_view>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/types.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/types.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::array kAllActions = {FailureAction::kSkipped, FailureAction::kExcluded,
@@ -126,4 +126,4 @@ TEST(FailureActionTest, ToStringReturnsFallbackForUnlistedValue) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

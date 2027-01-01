@@ -1,4 +1,4 @@
-#include "blurayfs/udf/allocation_descriptor_reader.hpp"
+#include "rurifs/udf/allocation_descriptor_reader.hpp"
 
 #include <array>
 #include <memory>
@@ -9,9 +9,9 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/udf/descriptor.hpp"
+#include "rurifs/udf/descriptor.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 namespace {
 
@@ -80,6 +80,10 @@ std::optional<std::size_t> entry_size_of(std::uint16_t icb_flags) noexcept {
     default:
       return std::nullopt;
   }
+}
+
+std::uint32_t blocks_of(std::uint64_t bytes) {
+  return static_cast<std::uint32_t>((bytes + kLogicalBlockSize - 1) / kLogicalBlockSize);
 }
 
 ExtentKind kind_of(std::uint8_t type) noexcept {
@@ -269,10 +273,14 @@ void walk_descriptors(ChainWalk& walk, std::size_t entry_size, PartitionRef impl
       break;
     }
 
+    const ExtentKind kind = kind_of(decoded.type);
+    if (kind != ExtentKind::kNotAllocated) {
+      walk.partitions.mark_referenced(decoded.location, blocks_of(decoded.length));
+    }
     result.extents.push_back(FileExtent{.file_offset = running_offset,
                                         .length = decoded.length,
                                         .location = decoded.location,
-                                        .kind = kind_of(decoded.type)});
+                                        .kind = kind});
     running_offset += decoded.length;
   }
   result.covered_length = running_offset;
@@ -286,6 +294,42 @@ void report_non_final_extent_lengths(const FailureContext& context,
                      "non-final extent length is not a multiple of the logical block size");
     }
   }
+}
+
+std::optional<std::size_t> body_extent_count(std::span<const FileExtent> extents,
+                                             std::uint64_t information_length) {
+  std::uint64_t length = 0;
+  std::size_t count = 0;
+  while (length < information_length && count < extents.size()) {
+    length += extents[count].length;
+    ++count;
+  }
+  if (length != information_length) {
+    return std::nullopt;
+  }
+  for (std::size_t index = count; index < extents.size(); ++index) {
+    if (extents[index].length != 0 && extents[index].kind != ExtentKind::kNotRecorded) {
+      return std::nullopt;
+    }
+  }
+  return count;
+}
+
+void align_file_tail(AllocationDescriptorReader::Resolved& result, std::size_t body) {
+  if (body == 0 || body == result.extents.size()) {
+    return;
+  }
+  FileExtent& last = result.extents[body - 1];
+  const std::uint64_t remainder = last.length % kLogicalBlockSize;
+  if (remainder == 0) {
+    return;
+  }
+  const std::uint64_t padding = kLogicalBlockSize - remainder;
+  last.length += padding;
+  for (std::size_t index = body; index < result.extents.size(); ++index) {
+    result.extents[index].file_offset += padding;
+  }
+  result.covered_length += padding;
 }
 
 }  // namespace
@@ -317,16 +361,21 @@ AllocationDescriptorReader::Resolved AllocationDescriptorReader::resolve(const I
                  .chain_length = 0};
   walk_descriptors(walk, *entry_size, icb.partition_reference_number, icb_location, result);
 
-  report_non_final_extent_lengths(context, result.extents);
+  const std::optional<std::size_t> body = body_extent_count(result.extents, icb.information_length);
+  report_non_final_extent_lengths(
+      context, std::span{result.extents}.first(body.value_or(result.extents.size())));
 
   // 打ち切りが無く終わった場合のみ、Information Length との整合を確認する。
   // 打ち切り時は不一致が自明であり、警告を重ねても意味が無い。
-  if (!result.truncated && result.covered_length != icb.information_length) {
+  if (!result.truncated && !body.has_value()) {
     report_warning(context, icb_location,
                    "resolved extent length does not match the Information Length");
+  }
+  if (body.has_value()) {
+    align_file_tail(result, *body);
   }
 
   return result;
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

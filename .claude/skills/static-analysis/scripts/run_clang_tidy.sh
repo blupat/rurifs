@@ -15,8 +15,8 @@
 #
 # 第 1 引数でビルドディレクトリを変更できる（既定は build-tidy）。
 # 以下の環境変数で構成を上書きできる:
-#   TIDY_CXX_COMPILER  C++ コンパイラ（既定 clang++-20）
-#   TIDY_CXX_BINARY    C++ 用の clang-tidy（既定 clang-tidy-20）
+#   TIDY_CXX_COMPILER  C++ コンパイラ（既定 clang++）
+#   TIDY_CXX_BINARY    C++ 用の clang-tidy（既定 clang-tidy）
 #   TIDY_C_COMPILER    C コンパイラ。設定したときだけ C 側も解析する
 #   TIDY_C_BINARY      C 用の clang-tidy（既定は TIDY_CXX_BINARY と同じ）
 #   TIDY_BUILD_TYPE    CMAKE_BUILD_TYPE（既定 Debug）
@@ -27,8 +27,8 @@ cd "${repo_root}"
 
 build_dir="${1:-build-tidy}"
 
-cxx_compiler="${TIDY_CXX_COMPILER:-clang++-20}"
-cxx_binary="${TIDY_CXX_BINARY:-clang-tidy-20}"
+cxx_compiler="${TIDY_CXX_COMPILER:-clang++}"
+cxx_binary="${TIDY_CXX_BINARY:-clang-tidy}"
 build_type="${TIDY_BUILD_TYPE:-Debug}"
 
 configure_args=(

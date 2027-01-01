@@ -1,12 +1,12 @@
-# 機能設計書: `blurayfs-dump`
+# 機能設計書: `rurifs-dump`
 
 本書は [functional-design.md](../functional-design.md) のサブドキュメントであり、
-デバッグ用 CLI **`blurayfs-dump`** のクラス設計（コンポーネント設計・主要フロー）を定める。
+デバッグ用 CLI **`rurifs-dump`** のクラス設計（コンポーネント設計・主要フロー）を定める。
 
 親文書との境界は次のとおり:
 
-- **本書に書く**: `blurayfs-dump` にしか現れないクラスの設計
-- **親文書に残す**: `blurayfs` 本体の設計が依存する記述。レイヤー構成の制約 (F-11)。解析結果を保持するデータモデルは
+- **本書に書く**: `rurifs-dump` にしか現れないクラスの設計
+- **親文書に残す**: `rurifs` 本体の設計が依存する記述。レイヤー構成の制約 (F-11)。解析結果を保持するデータモデルは
   `functional-design-data-model.md`、Descriptor具象クラスは
   `functional-design-udf-descriptor.md`にある
 - **[functional-design-dump-output.md](functional-design-dump-output.md)に残す**:
@@ -17,22 +17,22 @@
 
 ## 位置づけ
 
-`blurayfs-dump` は、UDF 解析の結果を人間とスクリプトの双方が検証できる形で出力する
+`rurifs-dump` は、UDF 解析の結果を人間とスクリプトの双方が検証できる形で出力する
 非対話の CLI である (F-11)。
 
 - **FUSE レイヤーを一切リンクしない**。M1 / M2 の段階で UDF 解析の正しさを
   FUSE の複雑さから切り離して検証できる（親文書「レイヤー間の規則」が定める制約）
-- UDF レイヤー以下は `blurayfs` と同じコードを共有する（`architecture.md`「ビルドターゲット構成」）
+- UDF レイヤー以下は `rurifs` と同じコードを共有する（`architecture.md`「ビルドターゲット構成」）
 - 解析に失敗した descriptor があっても処理を継続し、失敗箇所を出力に含める
 
 ---
 
 ## コンポーネント設計
 
-> 本節が定義するのは **`blurayfs-dump` にしか現れないクラス**のみである。
-> `VolumeProbe` / `DirectoryTreeBuilder` / `ScsiOpticalDevice` / `DeviceSession` /
+> 本節が定義するのは **`rurifs-dump` にしか現れないクラス**のみである。
+> `VolumeProbe` / `DirectoryTreeBuilder` / `DeviceOpener` / `ScsiOpticalDevice` / `DeviceSession` /
 > `ParseFailureLog` / `VolumeLayout` / `MetadataTree` / `Statistics` は
-> `blurayfs` と共有するクラスであり、定義は各レイヤーのサブドキュメント
+> `rurifs` と共有するクラスであり、定義は各レイヤーのサブドキュメント
 >（`functional-design-udf.md`・`functional-design-device.md`・
 > `functional-design-common.md`）および`functional-design-data-model.md`にある。
 
@@ -45,6 +45,7 @@ classDiagram
         +write_usage(out) void
         +write_version(out) void
         +run(opts, out, err) int
+        -DeviceOpener& opener_
     }
     class ParsedCommand {
         +options: DumpOptions
@@ -67,11 +68,18 @@ classDiagram
         +files_referencing_unrecorded: optional~uint64~
         +format_support: optional~FormatSupport~
         +xattr: optional~XattrDump~
-        +target_kind: TargetKind
+        +capacity: optional~CapacityStats~
         +failures: ParseFailureLog
         +statistics: StatisticsView
         +hexdump: vector~byte~
         +annotated: optional~vector~AnnotatedBlock~~
+    }
+    class CapacityStats {
+        +unrecoverable_bytes: uint64
+        +padding_bytes: uint64
+        +file_count: uint64
+        +extent_count: uint64
+        +max_extents: uint64
     }
     class XattrDump {
         +targets: vector~XattrTarget~
@@ -110,14 +118,17 @@ classDiagram
     Reporter <|.. JsonReporter
     DumpResult *-- TreeNode
     DumpResult *-- XattrDump
+    DumpResult *-- CapacityStats
+    DumpCli ..> CapacityStats
     XattrDump *-- XattrTarget
     TreeView *-- TreeNode
     DumpCli ..> TreeView
     DumpCli ..> ParsedCommand
     ParsedCommand *-- DumpOptions
     DumpCli ..> DumpResult
-    DumpCli --> Reporter
-    JsonReporter *-- JsonWriter
+    DumpCli ..> Reporter
+    DumpCli --> DeviceOpener
+    JsonReporter ..> JsonWriter
     JsonWriter ..> ObjectScope
     JsonWriter ..> ArrayScope
 ```
@@ -191,6 +202,55 @@ struct TreeView {
   循環が構築時に切られているため起きないが、`MetadataTree` を直接組み立てた値も
   受け取れるため、入力が循環していても停止することを保証する
 
+### compute_capacity
+
+**説明**: BD-R の容量の消費（回収できなくなった量・パディングによる浪費・エクステント数）を、ディスクの内容から求める。`rurifs-dump`は別のプロセスでマウントしていないディスクを読むため、マウント中のプロセスが数えた値は使えない。
+
+**責務**: ツリーが指す領域と、記録済みの範囲を突き合わせて`CapacityStats`を返す。ディスクを読まない。`CapacityStats`は`DumpResult`が持つ値型なので`reporter.hpp`に置く（`Reporter`がファイルシステムレイヤーの型を見ないため）。
+
+```cpp
+struct CapacityStats {
+    std::uint64_t unrecoverable_bytes = 0;  // 回収不能バイト数
+    std::uint64_t padding_bytes = 0;        // パディングによる浪費バイト数
+    std::uint64_t file_count = 0;           // 実データのエクステントを持つ通常ファイルの数
+    std::uint64_t extent_count = 0;         // その実データのエクステントの合計
+    std::uint64_t max_extents = 0;          // 1 ファイルあたりの最大
+};
+
+[[nodiscard]] CapacityStats compute_capacity(const MetadataTree& tree,
+                                             const PartitionMapper& partitions,
+                                             const RecordedRangeMap& range);
+```
+
+**値の求め方**: 単位は ECC ブロック（32 論理ブロック）で、バイト数は論理ブロック数 × 2,048 である。
+
+1. 範囲は、データの Partition（`PartitionEntry`の`starting_location`から`length_blocks`）の中の、`range.recorded_parts()`が返す記録済みの部分である。Partition の外（ボリューム構造）は数えない
+2. 使用中とするのは、ファイルの種別 0（`kRecorded`）のエクステントの物理範囲（長さは論理ブロックへ切り上げる）、`PartitionMapper::metadata_extents()`（Metadata File の領域）、Metadata File・Mirror・Bitmap File の File Entry（`PartitionEntry::metadata_payload`の ICB を`to_physical()`で写した位置）である
+3. 記録済みの ECC ブロックごとに、使用中の論理ブロック数`u`を数える。`u`が 0 なら 64 KiB を回収不能バイト数に足す。`0 < u < 32`なら、残りの`32 − u`ブロックをパディングによる浪費バイト数に足す
+4. エクステント数は、実データのエクステントを 1 つ以上持つ通常ファイルについて数える。ハードリンクは ino ごとに 1 ファイルと数える。穴（種別 1・2）は数えない
+
+回収不能に入るのは、書き換え前の領域、縮小・`O_TRUNC`・`PUNCH_HOLE`で外れた領域、POW の置き換え先（File Entry の上書きは記録のたび、LVID の上書きは書き込みをしたマウントごとに、NWA が進む分）、Metadata File から外れた古いメタデータ、Metadata File の Allocation Extent Descriptor である。Allocation Extent Descriptor は位置を取り出す関数が無く、使用中に数えられない（連鎖 1 つにつき ECC ブロック 1 つ）。経路別には分けない。ディスクの上では旧領域と縮小などを見分けられないためである。
+
+使用中の物理範囲を集めて整列・結合し、記録済みの部分の ECC ブロックごとに`u`を求める。メモリは使用中の範囲の数に比例し、計算量は記録済みの ECC ブロックの数と使用中の範囲の数の和に比例する（ECC ブロックは昇順に処理し、結合した範囲の走査位置を ECC ブロックの間で持ち越す）。
+
+**メソッド一覧**:
+
+| メソッド／関数 | アクセス | 引数の意味 | 戻り値の意味 | 失敗時 |
+|---|---|---|---|---|
+| `compute_capacity` | `public` | `tree`: ツリー。`partitions`: 論理位置を物理位置へ写す部品。`range`: トラックごとの記録済み範囲を読んだ`RecordedRangeMap` | `CapacityStats`。上の求め方による | 失敗しない。写せないエクステントは使用中に数えない（`ParseFailureLog`に記録済み） |
+| `Interval` | `-`（匿名名前空間） | `start`/`end`: 物理 LBA の半開区間 | 使用中の範囲 1 つ | - |
+| `add_blocks` | `-`（匿名名前空間） | `used`: 使用中の範囲。`start`/`count`: 物理 LBA と論理ブロック数 | なし（`void`）。範囲を足す | 失敗しない |
+| `add_physical_extent` | `-`（匿名名前空間） | `used`/`extent`: 同上と物理範囲 | なし（`void`）。`add_blocks`を呼ぶ | 失敗しない |
+| `add_icb` | `-`（匿名名前空間） | `used`/`partitions`/`icb`: 同上と ICB の論理位置 | なし（`void`）。物理位置へ写せたら 1 ブロックを足す | 写せなければ足さない |
+| `add_metadata_file_entries` | `-`（匿名名前空間） | `used`/`partitions`: 同上 | なし（`void`）。Metadata Partition の Metadata File・Mirror・Bitmap File の ICB を`add_icb`で足す | 失敗しない |
+| `add_file_extents` | `-`（匿名名前空間） | `used`/`partitions`/`extents`: 同上とファイルのエクステント列 | 実データ（`kRecorded`）のエクステントの数。写せたものの範囲を足す | 写せないエクステントは数えるが範囲に足さない |
+| `count_extents` | `-`（匿名名前空間） | `stats`: 結果。`recorded`: 実データのエクステントの数 | なし（`void`）。0 でなければ、ファイル数・合計・最大を更新する | 失敗しない |
+| `visit_node` | `-`（匿名名前空間） | `node`/`partitions`/`used`/`stats`: ノードと部品と結果 | なし（`void`）。外部エクステントを持つノードの使用中の範囲を足し、通常ファイルならエクステント数を数える | 失敗しない |
+| `merged` | `-`（匿名名前空間） | `used`: 使用中の範囲 | 開始位置で整列し、重なり・隣接を結合した範囲 | 失敗しない |
+| `used_blocks` | `-`（匿名名前空間） | `used`: 結合した範囲。`cursor`: 走査の開始位置（呼び出しの間で持ち越す）。`first`/`last`: 数える範囲 | その範囲の中の使用中の論理ブロック数。`first`より前で終わる範囲を`cursor`で読み飛ばす | 失敗しない |
+| `count_ecc_block` | `-`（匿名名前空間） | `used`/`cursor`/`first`/`last`/`stats`: 同上と結果 | なし（`void`）。使用中が 0 なら回収不能に、一部ならパディングに足す | 失敗しない |
+| `count_recorded_part` | `-`（匿名名前空間） | `used`/`cursor`/`part`/`stats`: 同上と記録済みの部分 | なし（`void`）。部分を ECC ブロックに分けて`count_ecc_block`を呼ぶ | 失敗しない |
+
 ### annotate_block
 
 **説明**: `--hexdump --annotate` のために、ブロックの先頭の descriptor（File Identifier Descriptor なら続く File Identifier Descriptor も）を解釈し、フィールドごとの
@@ -255,7 +315,7 @@ struct TreeView {
 
 ### DumpCli
 
-**説明**: `blurayfs-dump`のフロントエンド。本ツールにおける構成の起点
+**説明**: `rurifs-dump`のフロントエンド。本ツールにおける構成の起点
 （composition root）であり、デバイスレイヤーとUDFレイヤーの部品を直接組み立てる。
 FUSEレイヤーには依存しない。ファイルシステムレイヤーの型（`MetadataTree`）は
 `DirectoryTreeBuilder::build()`の戻り値として実装ファイル（`dump_cli.cpp`）にのみ
@@ -265,7 +325,7 @@ FUSEレイヤーには依存しない。ファイルシステムレイヤーの�
 本ツールにおける**構成の起点 (composition root)** であり、デバイスレイヤーと
 UDF レイヤーの部品を直接扱う（親文書「レイヤー間の規則」）。
 
-`Section`/`Format`/`TargetKind`/`DumpOptions`/`DumpResult`等の値型は`reporter.hpp`に
+`Section`/`Format`/`DumpOptions`/`DumpResult`等の値型は`reporter.hpp`に
 あり、`Reporter`と共有する（「Reporter」節を参照。ここでは再掲しない）。
 
 ```cpp
@@ -277,13 +337,15 @@ struct ParsedCommand {
     bool        version_requested = false;  // -V / --version
 };
 
+inline constexpr int kExitSuccess = 0;
+inline constexpr int kExitFailure = 1;         // 起動失敗
+inline constexpr int kExitParseFailures = 3;   // 解析を完走したが、失敗した descriptor がある
+inline constexpr std::uint32_t kMaxHexdumpBlocks = 128;    // --count の上限
+inline constexpr std::size_t kMaxRecordedFailures = 64;    // 記録する解析失敗の件数の上限
+
 class DumpCli {
 public:
-    // 対象が実デバイスノードかを判定する関数。テストから差し替える
-    using DeviceDetector = bool (*)(const std::string&);
-
-    explicit DumpCli(SystemCalls& calls) noexcept;          // 既定の判定(is_block_device_path)を使う
-    DumpCli(SystemCalls& calls, DeviceDetector detect_device) noexcept;
+    explicit DumpCli(DeviceOpener& opener) noexcept;
 
     // 値は --name=value 形式でのみ受け取る。--name value を認めないのは、
     // 「値を取り忘れたオプション」と「値を持たないオプション」を綴りだけで
@@ -298,13 +360,7 @@ public:
     [[nodiscard]] int run(const DumpOptions& options, std::ostream& out, std::ostream& err);
 
 private:
-    // 対象を開く。イメージファイルと実デバイスの分岐はここだけにある
-    [[nodiscard]] Result<std::unique_ptr<OpticalDevice>> open_target(const DumpOptions& options,
-                                                                     TargetKind kind);
-    [[nodiscard]] Result<std::unique_ptr<OpticalDevice>> open_device(const DumpOptions& options);
-
-    SystemCalls&   calls_;
-    DeviceDetector detect_device_;
+    DeviceOpener& opener_;
 };
 
 struct FileTreeInputs {
@@ -313,12 +369,8 @@ struct FileTreeInputs {
     Statistics&              statistics;
     Logger&                  logger;
     const VolumeLayout&      layout;
+    const RecordedRangeMap*  capacity_range = nullptr;  // --section=capacity で BD-R のときだけ値を持つ。トラックを読んだ範囲
 };
-
-// 対象が実デバイスノードかを返すプレディケート関数。判定できない場合 (存在しない
-// パスなど) は false を返す（存在しないイメージファイルとして扱い、開く段で
-// メッセージ付きの失敗にする）
-bool is_block_device_path(const std::string& path);
 
 // 色付けを行うかを返すプレディケート関数。外界を触らない純関数にしてあるのは、
 // TTY と環境変数の組み合わせをテストから直接与えられるようにするためである
@@ -326,7 +378,7 @@ bool should_colorize(Format format, bool tty, bool no_color) noexcept;
 
 // FileTreeInputs（走査の起点で組み立てた部品一式。どれも所有しない）を受け、
 // File Set を読み、要求されていればツリーも歩いて DumpResult を埋める。
-// ここが blurayfs-dump における block / UDF / ファイルシステムレイヤーの
+// ここが rurifs-dump における block / UDF / ファイルシステムレイヤーの
 // 組み立て場所である (F-11 の構成の起点)。DumpCli::run() から呼ぶ
 Result<void> collect_file_tree(const FileTreeInputs& inputs, const DumpOptions& options,
                                DumpResult& result);
@@ -344,15 +396,12 @@ Result<void> collect_file_tree(const FileTreeInputs& inputs, const DumpOptions& 
 
 | メソッド／関数 | アクセス | 引数の意味 | 戻り値の意味 | 失敗時 |
 |---|---|---|---|---|
-| `DumpCli()`（コンストラクタ、1引数） | `public explicit` | `calls`: システムコールを仲介するシーム | `detect_device_`に既定の`is_block_device_path`を使う | - |
-| `DumpCli()`（コンストラクタ、2引数） | `public` | 上記に加え`detect_device`: 対象が実デバイスかの判定を差し替える | - | - |
+| `DumpCli()`（コンストラクタ） | `public explicit` | `opener`: 対象を開く`DeviceOpener` | - | - |
 | `parse` | `public static` | `argc`/`argv`: コマンドライン引数。値は`--name=value`形式でのみ受け取る。`-h`/`-V`は`--help`/`--version`と同じに扱う | 解析結果（`ParsedCommand`）。ヘルプか版の要求が立っていれば対象を求めない | 誤りがあれば`kInvalidOption`（`detail`に理由を入れる）。ヘルプか版の要求があっても、ほかのオプションの誤りはエラーにする |
 | `write_usage` | `public static` | `out`: 出力先 | なし（`void`） | 失敗しない |
-| `write_version` | `public static` | `out`: 出力先 | なし（`void`）。`blurayfs-dump <版>`の 1 行を書く。版は CMake の`project()`の`VERSION`（`kVersion`） | 失敗しない |
-| `run` | `public` | `options`: 実行条件。`out`/`err`: 出力先 | プロセスの終了ステータス（0/1/3） | - |
-| `open_target` / `open_device` | `private` | `options`: 実行条件。`kind`: 対象種別 | 開いた`OpticalDevice` | 開けなければ`Error` |
-| `collect_file_tree`（非メンバ関数） | `public` | `inputs`: 組み立てに使う部品一式。`options`: 要求された区間と`--path`（ツリーを歩くのは`kTree`と`kXattr`のときだけ）。`result`: 書き足す先 | なし（`Result<void>`） | `--path`が指すノードが無ければ`kNotFound`。媒体側の解析失敗は`result.failures`へ積み、ここでは返さない |
-| `is_block_device_path`（非メンバ関数） | `public` | `path`: 判定対象のパス | 実デバイスノードなら`true` | 判定できない場合は`false` |
+| `write_version` | `public static` | `out`: 出力先 | なし（`void`）。`rurifs-dump <版>`の 1 行を書く。版は CMake の`project()`の`VERSION`（`kVersion`） | 失敗しない |
+| `run` | `public` | `options`: 実行条件。`out`/`err`: 出力先 | プロセスの終了ステータス（0/1/3）。`journal`があれば`report_journal()`の戻り値を返す。無ければ`opener_.open(options.target, options.exclusive)`で対象を開いてから解析する | 開けなければ`err`へ理由を出して 1 |
+| `collect_file_tree`（非メンバ関数） | `public` | `inputs`: 組み立てに使う部品一式。`options`: 要求された区間と`--path`（ツリーを歩くのは`kTree`・`kXattr`・`kCapacity`のときだけ）。`result`: 書き足す先 | なし（`Result<void>`） | `--path`が指すノードが無ければ`kNotFound`。媒体側の解析失敗は`result.failures`へ積み、ここでは返さない |
 | `should_colorize`（非メンバ関数） | `public` | `format`: 出力形式（JSONは常に色を付けない）。`tty`: 出力先が端末か。`no_color`: `NO_COLOR`環境変数の有無 | 色付けを行うかどうか | 失敗しない |
 | `apply_argument` | `-`（匿名名前空間） | `state`: 解析中の`ParsedCommand`と、`--hexdump`まわりの指定。`argument`: 引数 1 つ | なし（`Result<void>`）。`=`の手前の名前で`find_option`が引いたオプションなら`invoke_option`へ、`--`で始まらなければ`set_target`へ渡す | 未知のオプションは`kInvalidOption`。渡した先の失敗はその`Error` |
 | `find_option` | `-`（匿名名前空間） | `name`: オプション名 | オプションの表（名前・値を取るか・ハンドラ）の行 | 無ければ`nullptr` |
@@ -366,25 +415,30 @@ Result<void> collect_file_tree(const FileTreeInputs& inputs, const DumpOptions& 
 | `handle_hexdump` | `-`（匿名名前空間） | `state`: 同上。`value`: 使わない | なし（`Result<void>`）。`--hexdump`の指定を立てる | 失敗しない |
 | `handle_annotate` | `-`（匿名名前空間） | `state`: 同上。`value`: 使わない | なし（`Result<void>`）。`--annotate`の指定を立てる | 失敗しない |
 | `handle_no_exclusive` | `-`（匿名名前空間） | `state`: 同上。`value`: 使わない | なし（`Result<void>`）。`exclusive`を`false`にする | 失敗しない |
+| `handle_journal` | `-`（匿名名前空間） | `state`: 同上。`value`: ディレクトリ | なし（`Result<void>`）。`journal`に入れる | 空なら`kInvalidOption` |
+| `finish_journal` | `-`（匿名名前空間） | `state`: 引数を読み終えた状態 | なし（`Result<void>`）。`journal`があるとき`finish`が呼ぶ | 対象か、ディスクを読むときだけ意味を持つオプション（オプションの表の`reads_disc`。`--format`・`--journal`・`--help`・`--version`のほかすべて）があれば`kInvalidOption` |
 | `handle_help` | `-`（匿名名前空間） | `state`: 同上。`value`: 使わない | なし（`Result<void>`）。ヘルプの要求を立てる（`-h`も同じ） | 失敗しない |
 | `handle_version` | `-`（匿名名前空間） | `state`: 同上。`value`: 使わない | なし（`Result<void>`）。版の要求を立てる（`-V`も同じ） | 失敗しない |
 | `to_number` | `-`（匿名名前空間） | `text`: 文字列 | 全体を 10 進数として読んだ値 | 読めない、または読み残しがあれば`kInvalidOption` |
 | `set_target` | `-`（匿名名前空間） | `state`: 同上。`argument`: 対象 | なし（`Result<void>`）。対象を書く | 2 つ目の対象なら`kInvalidOption` |
-| `finish` | `-`（匿名名前空間） | `state`: 引数を読み終えた状態 | なし（`Result<void>`）。ヘルプか版の要求があれば何も確かめない。それ以外は対象があることを確かめ、`reject_stray_path`と`finish_hexdump`を順に行う | 対象が無ければ`kInvalidOption`。呼び先の失敗はその`Error` |
+| `finish` | `-`（匿名名前空間） | `state`: 引数を読み終えた状態 | なし（`Result<void>`）。ヘルプか版の要求があれば何も確かめない。`journal`があれば`finish_journal`だけを行う。それ以外は対象があることを確かめ、`reject_stray_path`と`finish_hexdump`を順に行う | 対象が無ければ`kInvalidOption`。呼び先の失敗はその`Error` |
 | `reject_stray_path` | `-`（匿名名前空間） | `state`: 同上 | なし（`Result<void>`） | `--path`があり、区間が`accepts_path`に当たらなければ`kInvalidOption` |
 | `accepts_path` | `-`（匿名名前空間） | `section`: 区間 | `kXattr`か`kTree`なら`true` | 失敗しない |
 | `finish_hexdump` | `-`（匿名名前空間） | `state`: 同上 | なし（`Result<void>`）。`--hexdump`があれば`--lba`・`--count`（既定 1）・`--annotate`から`HexdumpRequest`を作る。無ければ`reject_stray_hexdump_options`を行う | `--hexdump`に`--lba`が無い、または`--session`と併せたら`kInvalidOption` |
 | `reject_stray_hexdump_options` | `-`（匿名名前空間） | `state`: 同上 | なし（`Result<void>`） | `--hexdump`無しで`--lba`・`--count`・`--annotate`のどれかがあれば`kInvalidOption` |
 | `invalid_option` | `-`（匿名名前空間） | `detail`: 理由 | `kInvalidOption`の`Error` | 失敗しない |
-| `analyse` | `-`（匿名名前空間） | `options`: 実行条件。`kind`: 対象の種別。`device`: 開いた対象。`out`/`err`: 出力先 | 終了ステータス。`collect`で`DumpResult`を埋め、統計を写して`render`し、`exit_status`を返す | `collect`が失敗すれば（出す対象が決まらない）、解析結果を書かずに`err`へ理由を出して 1 |
+| `analyse` | `-`（匿名名前空間） | `options`: 実行条件。`device`: 開いた対象。`out`/`err`: 出力先 | 終了ステータス。`collect`で`DumpResult`を埋め、統計を写して`render`し、`exit_status`を返す | `collect`が失敗すれば（出す対象が決まらない）、解析結果を書かずに`err`へ理由を出して 1 |
 | `collect` | `-`（匿名名前空間） | `options`: 実行条件。`lock`/`statistics`/`logger`: 部品。`result`: 書き込み先 | なし（`Result<void>`）。`--hexdump`なら`read_hexdump`、それ以外は`probe_volume`を行う | `probe_volume`の失敗 |
-| `probe_volume` | `-`（匿名名前空間） | 同上 | なし（`Result<void>`）。媒体を識別し、`collect_recorded_range`・`VolumeProbe::probe()`（`--session`が無ければ`TreeStartAcceptance`を渡す）・`classify_format()`（失敗時は`classify_partial`）を行い、`--section=summary`なら`collect_session`を行う。対応する形式で`wants_file_set`が真なら`collect_file_tree`を呼ぶ | `--session`の番号がセッションの一覧に無ければ`kNotFound`（一覧を読めなかったときはその失敗に説明を足した`Error`）。`collect_file_tree`の失敗はその`Error`。媒体の識別と探索の失敗は`result.failures`へ積み、成功を返す |
+| `probe_volume` | `-`（匿名名前空間） | 同上 | なし（`Result<void>`）。媒体を識別し、`collect_recorded_range`・`VolumeProbe::probe()`（`--session`が無ければ`TreeStartAcceptance`を渡す）・`classify_format()`（失敗時は`classify_partial`）を行い、`--section=summary`なら`collect_session`を行う。対応する形式で`wants_file_set`が真なら`walk_file_tree`を呼ぶ（`--section=capacity`で BD-R でなければ File Set もツリーも読まない） | `--session`の番号がセッションの一覧に無ければ`kNotFound`（一覧を読めなかったときはその失敗に説明を足した`Error`）。`collect_file_tree`の失敗はその`Error`。媒体の識別と探索の失敗は`result.failures`へ積み、成功を返す |
 | `collect_recorded_range` | `-`（匿名名前空間） | `lock`: 部品。`range`: 読み込み先。`result`: 書き込み先 | なし（`Result<void>`）。`refresh()`した記録済み範囲とトラックごとの範囲を`result.recorded_range`へ写す | `refresh()`の失敗を`RecordedRange`として記録して返す |
 | `collect_session` | `-`（匿名名前空間） | `lock`: 部品。`layout`: 読んだボリューム。`result`: 書き込み先 | なし（`void`）。`layout.session`があればそれを、無ければ READ TRACK INFORMATION のトラック 1 のセッション番号と開始位置を`result.session`へ書く | 問い合わせの失敗は`Session`として記録する |
 | `classify_partial` | `-`（匿名名前空間） | `attempt`: 探索に失敗したボリュームの読めた段階まで。`media`: 媒体情報 | Blu-ray 以外の媒体（`is_unsupported_media()`）なら`kUnsupportedMedia`。ブランクなら`kBlankMedium`。VRS を読み終えて AVDP を読めていなければ`classify_format()`の判定 | それ以外は`std::nullopt`（判定しない） |
-| `dump_tree_build_config` | `-`（匿名名前空間） | なし | 既定の再試行と上限、メタデータの上限 256 MiB の`TreeBuildConfig` | 失敗しない |
-| `wants_tree` | `-`（匿名名前空間） | `section`: 区間 | `kTree`か`kXattr`なら`true` | 失敗しない |
+| `dump_tree_build_config` | `-`（匿名名前空間） | なし | メタデータの上限を 256 MiB にした`TreeBuildConfig` | 失敗しない |
+| `wants_tree` | `-`（匿名名前空間） | `section`: 区間 | `kTree`・`kXattr`・`kCapacity`なら`true` | 失敗しない |
 | `wants_file_set` | `-`（匿名名前空間） | `section`: 区間 | `kFileSet`・`kSummary`か、`wants_tree`が真なら`true` | 失敗しない |
+| `collect_capacity` | `-`（匿名名前空間） | `tree`/`partitions`: ツリーと部品。`range`: `capacity_range`。`result`: 書き込み先 | なし（`void`）。`compute_capacity()`の結果を`result.capacity`へ書く | 失敗しない |
+| `walk_file_tree` | `-`（匿名名前空間） | `options`/`lock`/`range`/`media`/`layout`/`statistics`/`logger`/`result`: 実行条件と部品 | なし（`Result<void>`）。`--section=capacity`で媒体が BD-R でなければ何もしない。BD-R なら、`sequential_without_pow`を立てた`media`の写しで`RecordedRangeMap`を作り、`read_capacity_range`で読んで`FileTreeInputs::capacity_range`に入れ、`collect_file_tree`を呼ぶ。他の区間では範囲を作らない | `collect_file_tree`の失敗。`read_capacity_range`が失敗したら`collect_file_tree`を呼ばず成功を返す（失敗は`failures`にある） |
+| `read_capacity_range` | `-`（匿名名前空間） | `lock`: 部品。`range`: 読み込み先。`result`: 書き込み先 | なし（`Result<void>`）。渡された`RecordedRangeMap`へ、トラックごとの範囲を`refresh()`で読む | 失敗は`RecordedRange`の失敗と同じく`failures`へ`CapacityRange`として積んで返す |
 | `read_hexdump` | `-`（匿名名前空間） | `lock`: 部品。`request`: 読む範囲。`result`: 書き込み先 | なし（`void`）。READ(10) で読んだ分を`result.hexdump`へ書き、`--annotate`なら`annotate_blocks`を行う | 読めなければ`HexDump`として記録する |
 | `annotate_blocks` | `-`（匿名名前空間） | `request`: 読んだ範囲。`result`: 書き込み先 | なし（`void`）。ブロックごとに`annotate_block()`した要素を`result.annotated`へ積む | 要素が`problem`を持てば、その descriptor の名前（無ければ`Descriptor`）で記録する |
 | `render` | `-`（匿名名前空間） | `options`: 実行条件。`result`: 結果。`out`: 出力先 | なし（`void`）。JSON なら`JsonReporter`、テキストなら標準出力が端末かと`NO_COLOR`から`should_colorize()`で決めた`TextReporter`で出す | 失敗しない |
@@ -395,24 +449,24 @@ Result<void> collect_file_tree(const FileTreeInputs& inputs, const DumpOptions& 
 | `store_tree` | `-`（匿名名前空間） | `view`: 写したツリー。`result`: 書き込み先 | なし（`void`）。根を書き、記録済み範囲を読めていれば範囲外を指すファイルの数も書く | 失敗しない |
 | `path_not_found` | `-`（匿名名前空間） | `path`: パス | `kNotFound`の`Error` | 失敗しない |
 | `record_error` | `-`（匿名名前空間） | `failures`: 記録先。`descriptor`: ラベル。`error`: 失敗 | なし（`void`）。`kExcluded`の記録を積む | 失敗しない |
-| `main`（`src/dump/main.cpp`） | - | `argc`/`argv`: コマンドライン引数 | 終了ステータス。`parse`し、ヘルプか版の要求ならそれを標準出力へ出して 0、それ以外は`run`の戻り値 | `parse`が失敗すれば理由と使用法を標準エラー出力へ出して 1 |
+| `main`（`src/dump/main.cpp`） | - | `argc`/`argv`: コマンドライン引数 | 終了ステータス。`parse`し、ヘルプか版の要求ならそれを標準出力へ出して 0、それ以外は`PosixSystemCalls`と`make_device_opener(calls)`で作った開き方を`DumpCli`へ渡した`run`の戻り値 | `parse`が失敗すれば理由と使用法を標準エラー出力へ出して 1 |
 
 **フィールド一覧**:
 
 | フィールド | アクセス | 意味 |
 |---|---|---|
-| `calls_` | `private` | `open_device`が`ScsiOpticalDevice`を構築する際に渡すシステムコールのシーム |
-| `detect_device_` | `private` | 対象が実デバイスかを判定する関数。既定は`is_block_device_path` |
+| `opener_` | `private` | 対象を開く`DeviceOpener`。テスト用でないプログラムでは実ドライブを開く`ScsiDeviceOpener` |
 
-**依存関係**: `ScsiOpticalDevice` / `DeviceSession`(デバイスレイヤー)、
+**依存関係**: `DeviceOpener` / `DeviceSession`(デバイスレイヤー)、
 `VolumeProbe` / `TreeStartAcceptance` / `PartitionMapper` / `AllocationDescriptorReader` / `DirectoryTreeBuilder`
 (UDF レイヤー)、`build_tree_view()`、`Reporter`。
 **ファイルシステムレイヤーのマウント機構 (`FileSystem` / `SnapshotSource` / `Snapshot` /
 `AttrPolicy` / `XattrView`) と FUSE レイヤーには依存しない** (F-11)。
 `DirectoryTreeBuilder` が返す `MetadataTree` / `Node` は値として読むだけであり、
-表示用ツリーへ写す 1 か所 (`build_tree_view()`) に閉じる
+読むのは、表示用の値へ写す `tree_view.hpp` の関数と、容量を求める `compute_capacity()`（`capacity.hpp`）に限る
 
 **設計上の要点**:
+- **`--journal=`はディスクを開かない別の経路である**。`run()`は、`--journal=`があれば`DeviceOpener`を使わず、`report_journal()`（`src/dump/journal_report.cpp`）で出力する（functional-design-dump-output.md「ジャーナルの出力（`--journal=`）」）。`report_journal(directory, format, out, err)`は、ディレクトリ名から`journal_key_of_directory()`で識別鍵を求め（16 進 32 文字。`.rejected-`以降は見ない）、`PosixFileCalls`の`JournalStore::open_for_reading()`で`.seg`を読み（`lock`を取らない）、`decode_changes()`・`decode_discs()`で解いて出す。出力は`TextReporter`・`JsonReporter`を通さない（レコードの一覧はディスクの解析結果`DumpResult`と別の形のため）。ディレクトリでない・名前が識別鍵でない・`.seg`を読めない・先頭が合わなければ`err`へ理由を出して 1
 
 - 記録済み範囲を読めなかった（`recorded_range`が`nullopt`）ときは、範囲外を指すファイルを数えない（`build_tree_view()`へ`nullptr`を渡し、
   `DumpResult::files_referencing_unrecorded`を`nullopt`のままにする）。数えないことを 0 件と区別するためである (F-19)
@@ -433,10 +487,9 @@ Result<void> collect_file_tree(const FileTreeInputs& inputs, const DumpOptions& 
   無ければ（セッションの一覧を持たない媒体）READ TRACK INFORMATION でトラック 1 のセッション番号と開始位置を得る。
   失敗したら`nullopt`のままにし、`record_error()`で`"Session"`として記録する（`recorded_range`と同じ扱い）。
   マウントのコマンドを増やさないため、この問い合わせを`RecordedRangeMap`に持たせない
-- `ScsiOpticalDevice::open()` に排他（`O_EXCL`）を求めるのは、対象が**実デバイスかつ `--no-exclusive` 未指定**の
-  ときだけである。イメージファイルに対しては排他を取らない。イジェクトは抑止しない
+- `DeviceOpener::open()` に排他（`O_EXCL`）を求めるのは、`--no-exclusive` 未指定のときだけである。イジェクトは抑止しない
   （抑止せず、`MediumWatch::start_watching()` も呼ばないため、`DeviceSession` はメディア交換を検出せず、UNIT ATTENTION は出し直す）
-- `DirectoryTreeBuilder::build()` を呼ぶのは `--section=tree` / `xattr` のときだけとする。
+- `DirectoryTreeBuilder::build()` を呼ぶのは `--section=tree` / `xattr` / `capacity` のときだけとする。
   `--section=summary` でツリー全体を読むと、確認したいだけの利用者に不要な I/O を強いる
 - `--section=fileset` / `summary` では `DirectoryTreeBuilder::read_file_set()` だけを呼び、
   ツリーを組み立てない。File Set Descriptor は 1 ブロックで読めるため、
@@ -457,15 +510,15 @@ Result<void> collect_file_tree(const FileTreeInputs& inputs, const DumpOptions& 
   失敗点を区別する`TreeBuildFailure::stage`を見て、`"TransferUnit"`/`"MetadataPartition"`
   いずれかのラベルで`record_error()`する
 - ツリー構築中に持つメタデータの上限（`TreeBuildConfig::metadata_cache_bytes`）は 256 MiB とする。
-  `blurayfs-dump` には`cache_size`の起動オプションが無いため、`blurayfs`の`cache_size`の既定と同じ値を使う
+  `rurifs-dump` には`cache_size`の起動オプションが無いため、`rurifs`の`cache_size`の既定と同じ値を使う
 
 ### Reporter
 
 **説明**: `Reporter`が`DumpResult`/`DumpOptions`/`std::ostream`だけに依存するのは、
 **テストが`DumpResult`を直接組み立てて全出力を検証できる**ようにするためである。
 実デバイスも仮想ディスクイメージも要らず、出力の分岐を品質ゲートに乗せられる。
-`Section`/`Format`/`TargetKind`等の値型と、それらを扱う非メンバ関数群
-（`to_string`/`parse_section`/`to_hex`/`to_octal`/`format_iso8601`/`should_colorize`等）も
+`Section`/`Format`等の値型と、それらを扱う非メンバ関数群
+（`to_string`/`parse_section`/`to_hex`/`to_octal`/`format_iso8601`等）も
 `Reporter`と同じヘッダ（`reporter.hpp`）にあり、`TextReporter`/`JsonReporter`の
 双方が使うためここで扱う。
 
@@ -473,16 +526,17 @@ Result<void> collect_file_tree(const FileTreeInputs& inputs, const DumpOptions& 
 
 ```cpp
 enum class Section : std::uint8_t {
-    kVrs, kAnchor, kVds, kPartition, kFileSet, kTree, kXattr, kSummary,
+    kVrs, kAnchor, kVds, kPartition, kFileSet, kTree, kXattr, kCapacity, kSummary,
+};
+
+inline constexpr std::array<Section, 9> kAllSections{
+    Section::kVrs,  Section::kAnchor, Section::kVds,      Section::kPartition, Section::kFileSet,
+    Section::kTree, Section::kXattr,  Section::kCapacity, Section::kSummary,
 };
 
 enum class Format : std::uint8_t { kText, kJson };
 
-// 解析対象の種別。JSON の source.kind になる
-enum class TargetKind : std::uint8_t { kImage, kDevice };
-
 [[nodiscard]] std::string_view to_string(Section section) noexcept;
-[[nodiscard]] std::string_view to_string(TargetKind kind) noexcept;
 [[nodiscard]] std::optional<Section> parse_section(std::string_view name) noexcept;
 [[nodiscard]] bool is_mapped(PartitionMapKind kind) noexcept;
 [[nodiscard]] std::string to_hex(std::span<const std::byte> bytes);
@@ -493,10 +547,6 @@ enum class TargetKind : std::uint8_t { kImage, kDevice };
                                                      const AnnotatedBlock& block,
                                                      const HexdumpRequest& request) noexcept;
 
-// 色付けを行うかを返すプレディケート関数。外界を触らない純関数にしてあるのは、
-// TTY と環境変数の組み合わせをテストから直接与えられるようにするためである
-[[nodiscard]] bool should_colorize(Format format, bool tty, bool no_color) noexcept;
-
 struct HexdumpRequest {
     std::uint64_t lba = 0;
     std::uint32_t count = 1;    // 論理ブロック数。既定 1
@@ -504,7 +554,7 @@ struct HexdumpRequest {
 };
 
 struct DumpOptions {
-    std::string                   target;      // ブロックデバイスノード または イメージファイル
+    std::string                   target;      // ブロックデバイスノード
                                                // (sg 文字デバイスは受け付けない。A-12)
     Section                       section{Section::kSummary};
     Format                        format{Format::kText};
@@ -512,6 +562,7 @@ struct DumpOptions {
     std::optional<std::string>    path;        // --path。xattr / tree の対象を 1 件に絞る
     std::optional<std::uint16_t>  session = std::nullopt;  // --session。読むセッション。nullopt ならマウントと同じ規則で選ぶ
     bool                          exclusive{true};   // --no-exclusive で false
+    std::optional<std::string>    journal;     // --journal=。ジャーナルのディレクトリ（ディスクを開かない）
 };
 
 struct RecordedTrackView {
@@ -597,7 +648,7 @@ struct DumpResult {
     std::optional<std::uint64_t> files_referencing_unrecorded;  // --section=tree でツリーを作れ、記録済み範囲を読めたときだけ値を持つ
     std::optional<FormatSupport> format_support;  // F-04 の判定。識別できないか、判定しない (classify_partial) ときは nullopt
     std::optional<XattrDump>     xattr;        // --section=xattr のときだけ値を持つ
-    TargetKind                   target_kind = TargetKind::kImage;
+    std::optional<CapacityStats> capacity;     // --section=capacity で、媒体が BD-R で求められたときだけ値を持つ
     ParseFailureLog              failures{0};
     StatisticsView               statistics;   // Statistics は atomic を持ちコピーできない
     std::vector<std::byte>       hexdump;      // --hexdump で読み出せたバイト列
@@ -612,7 +663,7 @@ public:
     virtual ~Reporter() = default;
 
     virtual void render(const DumpResult& result,
-                        const DumpOptions& opts,
+                        const DumpOptions& options,
                         std::ostream&      out) = 0;
 };
 ```
@@ -623,16 +674,15 @@ public:
 |---|---|---|---|---|
 | `Reporter()`（コンストラクタ） | `public` | なし | - | - |
 | `~Reporter()`（デストラクタ） | `public virtual` | なし | なし | - |
-| `render` | `public pure virtual` | `result`: 整形対象。`opts`: 実行条件。`out`: 出力先 | なし（`void`） | 実装依存（解析は一切行わない） |
-| `to_string(Section)` / `to_string(TargetKind)`（非メンバ関数） | `public` | 変換したい列挙値 | 空でないASCII文字列 | 失敗しない |
+| `render` | `public pure virtual` | `result`: 整形対象。`options`: 実行条件。`out`: 出力先 | なし（`void`） | 実装依存（解析は一切行わない） |
+| `to_string(Section)`（非メンバ関数） | `public` | 変換したい列挙値 | 空でないASCII文字列 | 失敗しない |
 | `parse_section`（非メンバ関数） | `public` | `name`: CLIの`--section`指定名 | 対応する`Section` | 未知の綴りなら`std::nullopt` |
-| `is_mapped`（非メンバ関数） | `public` | `kind`: `PartitionMapKind` | blurayfsが partition mapping を実装している種別かどうか（`kind: "virtual"`と`kind: "sparable"`は`false`） | 失敗しない |
+| `is_mapped`（非メンバ関数） | `public` | `kind`: `PartitionMapKind` | rurifsが partition mapping を実装している種別かどうか（`kind: "virtual"`と`kind: "sparable"`は`false`） | 失敗しない |
 | `to_hex`（`span<const std::byte>`、非メンバ関数） | `public` | `bytes`: 変換対象 | 小文字16進の文字列（JSONの`_hex`接尾辞の値になる） | 失敗しない |
 | `to_hex`（`uint64_t, digits`、非メンバ関数） | `public` | `value`: 変換対象。`digits`: 桁数 | `digits`桁の小文字16進の文字列。上位はゼロで埋める | 失敗しない |
 | `to_octal`（非メンバ関数） | `public` | `value`: 変換対象（`st_mode`）。`digits`: 桁数 | `digits`桁の8進文字列。テキスト出力とJSON出力で綴りを1つに保つため、JSONでも数値ではなく文字列にする（先頭のゼロが数値では失われるため） | `st_mode`の種別ビットは`digits`に収まらず落ちるが、種別は別途`kind`が伝える |
 | `format_iso8601`（非メンバ関数） | `public` | `time`: 変換対象 | ISO 8601のUTC表記（`YYYY-MM-DDTHH:MM:SSZ`。年の桁数は`functional-design-dump-output.md`の JSON 出力の規則に従う） | 失敗しない |
 | `block_bytes`（非メンバ関数） | `public` | `hexdump`: `--hexdump` で読めたバイト列。`block`: `annotated` の要素。`request`: `--hexdump` の要求 | `(block.lba - request.lba) * 論理ブロック長` から最大 1 論理ブロック分。`hexdump` の外なら空 | 失敗しない |
-| `should_colorize`（非メンバ関数） | `public` | `format`: 出力形式（JSONは常に色を付けない）。`tty`: 出力先が端末か。`no_color`: `NO_COLOR`環境変数の有無 | 色付けを行うかどうか | 失敗しない |
 | `hex_digit`（`reporter.cpp`の匿名名前空間） | `-` | `nibble`: 0〜15 | 小文字の 16 進の 1 桁 | 失敗しない |
 | `append_padded`（匿名名前空間） | `-` | `text`: 積み先。`value`: 値。`digits`: 桁数 | なし（`void`）。`value`を`digits`桁の 10 進で、上位をゼロで埋めて積む（`format_iso8601`が使う） | 失敗しない |
 
@@ -665,7 +715,8 @@ class TextReporter final : public Reporter {
 public:
     explicit TextReporter(bool color) noexcept;   // 色付けの可否は呼び出し元が決める
 
-    void render(const DumpResult&, const DumpOptions&, std::ostream&) override;
+    void render(const DumpResult& result, const DumpOptions& options,
+                std::ostream& out) override;
 
 private:
     bool color_;
@@ -734,6 +785,8 @@ private:
 | `write_failure_count` | `failures`: 解析の失敗 | なし（`void`）。1 件以上なら`, <件数> parse failures (see below)`を書く |
 | `write_unrecorded_note` | `count`: 範囲外を指すファイルの数 | なし（`void`）。数えていれば`<数> files reference unrecorded areas`の行を書く |
 | `write_xattr` | `palette`: 色。`result`: 結果 | なし（`void`）。見出しに続け、対象ごとに`write_xattr_target`を書き、最後に持つファイルの数と走査した数を書く。読めていなければ`(not read)`と書く |
+| `write_capacity` | `palette`: 色。`result`: 結果 | なし（`void`）。`[Capacity]`の見出しの下に、回収不能・パディングのバイト数とエクステント数の平均・最大・ファイル数を書く。値が無ければ、媒体が BD-R なら`(not read)`、そうでなければ`(BD-R only)`を書く |
+| `write_extents_average` | `out`: 出力先。`stats`: 容量 | なし（`void`）。`extent_count ÷ file_count`を小数点以下 2 桁に四捨五入して書く。ファイルが 0 件なら`0.00` |
 | `write_xattr_target` | `target`: 対象 1 件 | なし（`void`）。パス・ino・種別の行、`raw`の件数と`write_raw_attribute`、`mapped`の件数と`write_mapped_attribute`を書く |
 | `write_raw_attribute` | `attribute`: 解析した属性 | なし（`void`）。Type・Subtype・Length・領域・識別子（`write_xattr_identifier`）・可変部のバイト数の行を書く |
 | `write_mapped_attribute` | `entry`: 写した属性 | なし（`void`）。名前・値のバイト数・読み取り専用の印と`write_xattr_value`の行を書く |
@@ -776,9 +829,10 @@ private:
 ```cpp
 class JsonReporter final : public Reporter {
 public:
-    static constexpr std::uint64_t kSchemaVersion = 4;   // 後述「スキーマの規約」
+    static constexpr std::uint64_t kSchemaVersion = 5;   // 後述「スキーマの規約」
 
-    void render(const DumpResult&, const DumpOptions&, std::ostream&) override;
+    void render(const DumpResult& result, const DumpOptions& options,
+                std::ostream& out) override;
 };
 ```
 
@@ -797,7 +851,7 @@ public:
 | `wants_partition_maps` | `section`: 要求された区間 | `partition`か、`wants(section, vds)`が真なら`true` |
 | `wants_file_set` | `section`: 要求された区間 | `tree`・`xattr`か、`wants(section, fileset)`が真なら`true` |
 | `read_stage` | `layout`: 読めたボリューム。`stage`: 段階の印 | その段階を読めていればボリューム、読めていなければ`nullptr`（キーを`null`にする） |
-| `write_source` | `kind`: 対象の種別。`options`: 実行条件 | なし（`void`）。`source`に種別とパスを書く |
+| `write_source` | `options`: 実行条件 | なし（`void`）。`source`に対象のパスを書く |
 | `write_media` | `media`: 媒体情報。`section`: 区間 | なし（`void`）。`summary`のときだけ、`media`に種類・Disc Status・ブロック数を書く（無ければ`null`） |
 | `write_recorded_range` | `range`: 記録済み範囲。`section`: 区間 | なし（`void`）。`summary`のときだけ、`recorded_range`に LRA・記録済みの終わり・`write_recorded_tracks`を書く（無ければ`null`） |
 | `write_recorded_tracks` | `tracks`: トラックごとの範囲 | なし（`void`）。`tracks`の配列に、セッション・開始位置・LRA・記録済みの終わり（分からなければ`null`）を書く |
@@ -817,6 +871,7 @@ public:
 | `write_extents` | `extents`: エクステント | なし（`void`）。`extents`の配列に、ファイル内の位置・長さ・partition・論理ブロック番号・種別を書く |
 | `write_unrecorded_count` | `count`: 範囲外を指すファイルの数。`section`: 区間 | なし（`void`）。`tree`のときだけ`files_referencing_unrecorded`に書く（数えていなければ`null`） |
 | `write_xattr` | `xattr`: Extended Attribute の結果。`section`: 区間 | なし（`void`）。`xattr`のときだけ、`xattr`に走査したファイル数と、`targets`の配列に`write_xattr_target`を書く（無ければ`null`） |
+| `write_capacity` | `root`: ルート。`capacity`: 容量。`section`: 区間 | なし（`void`）。`capacity`の区間のときだけ書く。値が無ければ`null`、あれば`unrecoverable_bytes`・`padding_bytes`・`files`・`extents`・`extents_max` |
 | `write_xattr_target` | `target`: 対象 1 件 | なし（`void`）。パス・ino・種別と、`raw`の配列に`write_raw_attribute`、`mapped`の配列に`write_mapped_attribute`を書く |
 | `write_raw_attribute` | `attribute`: 解析した属性 | なし（`void`）。Type・Subtype・Length・領域・識別子（無ければ`null`）・可変部の長さと 16 進を書く |
 | `write_mapped_attribute` | `entry`: 写した属性 | なし（`void`）。名前・値の長さと 16 進・読み取り専用かを書く |
@@ -915,7 +970,7 @@ private:
 **依存関係**: `std::ostream` / `ObjectScope`（`friend`） / `ArrayScope`（`friend`）
 
 **設計上の要点**:
-- **パーサーを持たない。** blurayfs から見て JSON は一方向の出力にすぎない
+- **パーサーを持たない。** rurifs から見て JSON は一方向の出力にすぎない
 - 数値は文字列化せずそのまま出力する（後述「スキーマの規約」）
 - **ネストの整合を実行時に検査しない**。入れ物を開くのは `object()` / `array()` だけで、
   閉じるのはスコープ型のデストラクタだけである。閉じ忘れ・閉じ方の取り違え・
@@ -1059,6 +1114,35 @@ private:
 **設計上の要点**:
 - **コピーもムーブもできない**。理由は`ObjectScope`と同じ
 
+### 非メンバ関数: journal_report（`journal_report.hpp`）
+
+**説明**: `--journal=`の出力。ホスト側ジャーナルのディレクトリのレコードを読み、一覧を書く（functional-design-dump-output.md「ジャーナルの出力（`--journal=`）」）。
+
+**インターフェース**:
+```cpp
+[[nodiscard]] std::optional<JournalKey> journal_key_of_directory(std::string_view name);
+[[nodiscard]] int report_journal(const std::string& directory, Format format, std::ostream& out,
+                                 std::ostream& err);
+```
+
+**非メンバ関数一覧**:
+
+| 関数 | アクセス | 引数の意味 | 戻り値の意味 | 失敗時 |
+|---|---|---|---|---|
+| `journal_key_of_directory` | `public` | `name`: ディレクトリの名前 | 識別鍵（先頭の 16 進 32 文字。`.rejected-`以降は見ない） | 32 文字の 16 進でなければ値なし |
+| `report_journal` | `public` | `directory`: ジャーナルのディレクトリ。`format`: 出力形式。`out`/`err`: 出力先 | 終了ステータス。2 本のログを読んで`lines_of()`で表示の形にし、`write_text()`か`write_json()`で書く | ディレクトリでない・名前が識別鍵でない・読めなければ、理由を`err`に書いて`kExitFailure` |
+| `Field` / `Line` | `-`（匿名名前空間） | - | 欄 1 つ（名前と、数・真偽・文字列・文字列の列のどれか）と、レコード 1 件の表示（通し番号・種類・欄の列） | - |
+| `Describe` | `-`（匿名名前空間） | レコード | レコードの種類ごとに、種類の名前と欄を入れた`Line` | 失敗しない |
+| `append_candidates` / `blocks_in` | `-`（匿名名前空間） | `line`: 足す先。`candidates`: 候補。`ranges`: 範囲の列 | 候補のブロックの数の欄を足す / ブロックの数の和 | 失敗しない |
+| `stop_reason_name` / `mode_name` / `changed_names` | `-`（匿名名前空間） | 書くのをやめた理由、領域の操作、変えた属性 | 出力に書く名前 | 失敗しない |
+| `TextValue` / `JsonValue` | `-`（匿名名前空間） | 欄の値 | テキストの文字列にする / JSON のオブジェクトに書く | 失敗しない |
+| `lines_of` | `-`（匿名名前空間） | `records`: 読んだレコード | `Describe`で作った`Line`の列 | 失敗しない |
+| `write_text` / `write_json` / `write_lines` | `-`（匿名名前空間） | `out`/`directory`/`changes`/`discs`: 出力先と 2 本のログの表示 | なし（`void`）。テキスト / JSON で書く。`write_lines`は`write_json`が 1 本のログに使う | 失敗しない |
+| `read_records` | `-`（匿名名前空間） | `store`/`log`/`key`: 読むログ。`decode`: `decode_changes`か`decode_discs` | 1 本のログの全`.seg`のレコード | 読めない・先頭が合わなければ値なし |
+| `kKeyNameLength` / `kRejectedInfix` | `-`（匿名名前空間） | - | 識別鍵の名前の長さ（32）と、名前を変えたジャーナルの名前に入る文字列 | - |
+
+**依存関係**: `JournalStore` / `journal_format`（ファイルシステムレイヤー） / `PosixFileCalls`（デバイスレイヤー） / `JsonWriter`
+
 ---
 
 ## 主要フロー（シーケンス図）
@@ -1074,9 +1158,9 @@ sequenceDiagram
     participant Tree as DirectoryTreeBuilder
     participant Rep as Reporter
 
-    User->>Cli: blurayfs-dump --section=tree --format=json /dev/sr0
+    User->>Cli: rurifs-dump --section=tree --format=json /dev/sr0
     activate Cli
-    Cli->>Dev: open (実デバイスの場合のみ。--no-exclusive が無ければ O_EXCL)
+    Cli->>Dev: open (DeviceOpener 経由。--no-exclusive が無ければ O_EXCL)
     Cli->>Probe: probe(media, range, --session の値)<br/>指定が無ければ probe(media, range, failures, TreeStartAcceptance)
     Probe-->>Cli: VolumeLayout (失敗箇所があれば記録して継続)
     Cli->>Tree: build(layout)
@@ -1091,7 +1175,7 @@ sequenceDiagram
     deactivate Cli
 ```
 
-`VolumeProbe` / `DirectoryTreeBuilder` は `blurayfs` と共有する UDF レイヤーのクラスであり、
+`VolumeProbe` / `DirectoryTreeBuilder` は `rurifs` と共有する UDF レイヤーのクラスであり、
 定義は`functional-design-udf.md`と`functional-design-udf-tree.md`にある。`DumpCli` / `Reporter` は本ツール専用である。
 
 > **M2-c 時点の実装**: `--section=tree` の流れは
@@ -1113,7 +1197,7 @@ sequenceDiagram
     participant Map as XattrMapper
     participant Rep as Reporter
 
-    User->>Cli: blurayfs-dump --section=xattr --path=/BDMV/index.bdmv /dev/sr0
+    User->>Cli: rurifs-dump --section=xattr --path=/BDMV/index.bdmv /dev/sr0
     activate Cli
     Cli->>Tree: build(layout)
     Note over Tree: 各ノードの Extended Attribute は<br/>ExtendedAttributeReader が<br/>木の構築中に読み終えている
@@ -1121,7 +1205,8 @@ sequenceDiagram
     Cli->>Cli: resolve_path(tree, "/BDMV/index.bdmv")
     Cli->>View: build_xattr_target(node, path)
     activate View
-    View->>Map: map(node.extended_attributes)
+    View->>View: Node::xattr_spaces() のバイト列を ExtendedAttributeParser で解く
+    View->>Map: map(解いた属性の列)
     Map-->>View: マッピング後の xattr
     View-->>Cli: XattrTarget (raw と mapped の双方)
     deactivate View

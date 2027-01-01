@@ -6,13 +6,13 @@
 #include <string>
 #include <vector>
 
-#include "blurayfs/dump/dump_cli.hpp"
-#include "blurayfs/dump/reporter.hpp"
 #include "integration/dump/dump_fixture.hpp"
+#include "rurifs/dump/dump_cli.hpp"
+#include "rurifs/dump/reporter.hpp"
 #include "support/image/icb_builder.hpp"
 #include "support/image/image_builder.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 using test::contains;
@@ -37,7 +37,7 @@ using test::TempImage;
 
 [[nodiscard]] std::vector<std::byte> image_with_user_foo() {
   const std::vector<std::byte> value = to_bytes("bar");
-  return image_with_xattr(image::encode_blurayfs_xattr_attribute("user.foo", value));
+  return image_with_xattr(image::encode_rurifs_xattr_attribute("user.foo", value));
 }
 
 [[nodiscard]] std::string regular_file_path() { return "/" + std::string(image::kRegularFileName); }
@@ -53,7 +53,7 @@ TEST(DumpXattrIntegrationTest, PrintsTheExtendedAttributesOfAnImageAsText) {
   EXPECT_TRUE(contains(outcome.out, "[Extended Attributes]"));
   EXPECT_TRUE(contains(outcome.out, regular_file_path()));
   // 媒体上の姿とマッピング後の姿を両方出す (論点 2)。
-  EXPECT_TRUE(contains(outcome.out, R"(id="*blurayfs Linux XATTR")"));
+  EXPECT_TRUE(contains(outcome.out, R"(id="*rurifs Linux XATTR")"));
   EXPECT_TRUE(contains(outcome.out, "user.foo"));
   EXPECT_TRUE(contains(outcome.out, "1 of 4 files carry extended attributes"));
 }
@@ -68,7 +68,7 @@ TEST(DumpXattrIntegrationTest, PrintsTheExtendedAttributesOfAnImageAsJson) {
   EXPECT_TRUE(contains(outcome.out, R"("xattr":{"scanned_files":4,"targets":[)"));
   EXPECT_TRUE(
       contains(outcome.out, R"("path":"/)" + std::string(image::kRegularFileName) + R"(")"));
-  EXPECT_TRUE(contains(outcome.out, R"("identifier":"*blurayfs Linux XATTR")"));
+  EXPECT_TRUE(contains(outcome.out, R"("identifier":"*rurifs Linux XATTR")"));
   // 値は解釈せず 16 進で出す。"bar" = 62 61 72。
   EXPECT_TRUE(contains(outcome.out, R"("name":"user.foo","value_length":3,"value_hex":"626172")"));
 }
@@ -139,7 +139,7 @@ TEST(DumpXattrIntegrationTest, ReportsThatNoFileCarriesExtendedAttributes) {
 TEST(DumpXattrIntegrationTest, RecordsAFailureWhenAnAttributeLengthIsBroken) {
   // Attribute Length を 0 にすると、そこから先へ進めない。
   std::vector<std::byte> attribute =
-      image::encode_blurayfs_xattr_attribute("user.foo", to_bytes("bar"));
+      image::encode_rurifs_xattr_attribute("user.foo", to_bytes("bar"));
   attribute[8] = std::byte{0};
   attribute[9] = std::byte{0};
   attribute[10] = std::byte{0};
@@ -167,4 +167,4 @@ TEST(DumpXattrIntegrationTest, LimitsTheTreeToTheRequestedSubtree) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

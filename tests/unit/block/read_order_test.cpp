@@ -1,4 +1,4 @@
-#include "blurayfs/block/read_order.hpp"
+#include "rurifs/block/read_order.hpp"
 
 #include <gtest/gtest.h>
 
@@ -6,7 +6,7 @@
 #include <chrono>
 #include <thread>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 void hold_turn(ReadOrder& order, std::atomic<bool>& taken, const std::atomic<bool>& release) {
@@ -107,4 +107,4 @@ TEST(ReadOrderTest, CountsTheTurnsThatHaveNotFinished) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

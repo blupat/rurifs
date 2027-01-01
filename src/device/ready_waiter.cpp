@@ -1,4 +1,4 @@
-#include "blurayfs/device/ready_waiter.hpp"
+#include "rurifs/device/ready_waiter.hpp"
 
 #include <cstdint>
 #include <source_location>
@@ -7,9 +7,9 @@
 #include <thread>
 #include <utility>
 
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/device/sense_data.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 enum class Step : std::uint8_t { kCheck, kWait };
@@ -197,4 +197,4 @@ Error ReadyWaiter::timeout_error(const SenseData& last) const {
       .code = ErrorCode::kReadyTimeout, .sense = last, .lba = std::nullopt, .detail = detail};
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

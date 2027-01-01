@@ -1,4 +1,4 @@
-#include "blurayfs/dump/tree_view.hpp"
+#include "rurifs/dump/tree_view.hpp"
 
 #include <gtest/gtest.h>
 
@@ -12,15 +12,15 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/fs/metadata_tree.hpp"
-#include "blurayfs/udf/extended_attribute.hpp"
-#include "blurayfs/udf/partition_mapper.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/fs/metadata_tree.hpp"
+#include "rurifs/udf/extended_attribute.hpp"
+#include "rurifs/udf/partition_mapper.hpp"
 #include "support/fixture/recorded_range_fixture.hpp"
 #include "support/image/icb_builder.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr Lba kPartitionStart = 100;
@@ -87,7 +87,7 @@ std::vector<std::byte> xattr_space(std::string_view name, std::string_view value
   for (const char character : value) {
     bytes.push_back(static_cast<std::byte>(character));
   }
-  return image::encode_blurayfs_xattr_attribute(name, bytes);
+  return image::encode_rurifs_xattr_attribute(name, bytes);
 }
 
 FileContent one_extent(std::uint32_t block, std::uint64_t length, ExtentKind kind) {
@@ -614,4 +614,4 @@ TEST(TreeViewTest, FlagsOnlyTheFilesThatReferToUnrecordedAreas) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

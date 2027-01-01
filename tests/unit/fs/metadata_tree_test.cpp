@@ -1,14 +1,15 @@
-#include "blurayfs/fs/metadata_tree.hpp"
+#include "rurifs/fs/metadata_tree.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <memory>
 #include <unordered_map>
 #include <vector>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 InodeAttr make_attr(Ino ino, std::uint64_t size) {
@@ -144,5 +145,136 @@ TEST(MetadataTreeTest, ListsEveryInodeOnce) {
   EXPECT_EQ(numbers, (std::vector<Ino>{1, 2, 3}));
 }
 
+LogicalBlockAddress icb_at(std::uint32_t block) {
+  return LogicalBlockAddress{.logical_block_number = block, .partition_reference_number = 1};
+}
+
+MetadataTree tree_with_icbs() {
+  InodeAttr root_attr = make_attr(kRootIno, 0);
+  root_attr.kind = FileKind::kDirectory;
+  auto root = std::make_shared<const Node>(root_attr, std::vector<DirEntry>{}, EmbeddedData{}, 0,
+                                           false, nullptr, icb_at(1));
+  auto file = std::make_shared<const Node>(make_attr(5, 9), std::vector<DirEntry>{}, EmbeddedData{},
+                                           9, false, nullptr, icb_at(3));
+  std::unordered_map<Ino, std::shared_ptr<const Node>> nodes;
+  nodes.emplace(kRootIno, root);
+  nodes.emplace(5, std::move(file));
+  return MetadataTree{std::move(nodes), std::move(root)};
+}
+
+// TU-32-15
+TEST(MetadataTreeTest, ExposesEveryNode) {
+  // Given
+  const MetadataTree tree = tree_with_icbs();
+
+  // When / Then
+  std::size_t count = 0;
+  for (const std::shared_ptr<const MetadataTree::NodeMap>& bucket : tree.buckets()) {
+    count += bucket->size();
+  }
+  EXPECT_EQ(count, 2U);
+}
+
+std::shared_ptr<const Node> node_with(Ino ino, std::uint64_t size) {
+  return std::make_shared<const Node>(make_attr(ino, size), std::vector<DirEntry>{}, EmbeddedData{},
+                                      size, false, nullptr);
+}
+
+// TU-32-16
+TEST(MetadataTreeTest, ReplacesOnlyTheGivenNode) {
+  // Given
+  const MetadataTree tree = tree_with_icbs();
+  const std::array<std::shared_ptr<const Node>, 1> replaced{node_with(5, 77)};
+
+  // When
+  const MetadataTree next = tree.with_nodes(replaced);
+
+  // Then
+  EXPECT_EQ(next.node(5), replaced[0].get());
+  EXPECT_EQ(next.node(kRootIno), tree.node(kRootIno));
+  EXPECT_EQ(next.node_count(), 2U);
+}
+
+// TU-32-17
+TEST(MetadataTreeTest, ReplacesTheRoot) {
+  // Given
+  const MetadataTree tree = tree_with_icbs();
+  const std::array<std::shared_ptr<const Node>, 1> replaced{node_with(kRootIno, 0)};
+
+  // When
+  const MetadataTree next = tree.with_nodes(replaced);
+
+  // Then
+  EXPECT_EQ(next.root(), replaced[0].get());
+}
+
+// TU-32-18
+TEST(MetadataTreeTest, AddsANodeThatTheTreeDoesNotHave) {
+  // Given
+  const MetadataTree tree = tree_with_icbs();
+  const std::array<std::shared_ptr<const Node>, 1> added{node_with(6, 0)};
+
+  // When
+  const MetadataTree next = tree.with_nodes(added);
+
+  // Then
+  EXPECT_EQ(next.node_count(), 3U);
+  EXPECT_EQ(next.node(6), added[0].get());
+}
+
+// TU-32-19
+TEST(MetadataTreeTest, SharesTheBucketsWithoutAReplacedNode) {
+  // Given
+  const MetadataTree tree = tree_with_icbs();
+  const std::array<std::shared_ptr<const Node>, 1> replaced{node_with(5, 77)};
+
+  // When
+  const MetadataTree next = tree.with_nodes(replaced);
+
+  // Then
+  std::size_t copied = 0;
+  for (std::size_t index = 0; index < tree.buckets().size(); ++index) {
+    if (tree.buckets()[index] != next.buckets()[index]) {
+      ++copied;
+    }
+  }
+  EXPECT_EQ(copied, 1U);
+}
+
+// TU-32-20
+TEST(MetadataTreeTest, FindsNoSharedNodeForAnUnknownInode) {
+  const MetadataTree tree = tree_with_icbs();
+
+  EXPECT_EQ(tree.shared_node(99), nullptr);
+}
+
+// TU-32-21
+TEST(MetadataTreeTest, RemovesANodeInTheNextVersion) {
+  // Given
+  const MetadataTree tree = tree_with_icbs();
+  const std::array<Ino, 1> removed{5};
+
+  // When
+  const MetadataTree next = tree.with_nodes({}, removed);
+
+  // Then
+  EXPECT_EQ(next.node(5), nullptr);
+  EXPECT_EQ(next.node_count(), 1U);
+  EXPECT_NE(tree.node(5), nullptr);
+}
+
+// TU-32-22
+TEST(MetadataTreeTest, IgnoresAnUnknownInodeToRemove) {
+  // Given
+  const MetadataTree tree = tree_with_icbs();
+  const std::array<Ino, 1> removed{99};
+
+  // When
+  const MetadataTree next = tree.with_nodes({}, removed);
+
+  // Then
+  EXPECT_EQ(next.node_count(), 2U);
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

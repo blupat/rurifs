@@ -3,7 +3,7 @@
 
 #include <cassert>
 
-namespace blurayfs::image {
+namespace rurifs::image {
 namespace {
 
 // CRC-CCITT の生成多項式 x^16 + x^12 + x^5 + 1 の下位 16 bit 表現。
@@ -48,4 +48,4 @@ std::uint8_t tag_checksum(std::span<const std::byte> tag) {
   return static_cast<std::uint8_t>(sum & 0xFFU);
 }
 
-}  // namespace blurayfs::image
+}  // namespace rurifs::image

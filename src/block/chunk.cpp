@@ -1,10 +1,10 @@
-#include "blurayfs/block/chunk.hpp"
+#include "rurifs/block/chunk.hpp"
 
 #include <algorithm>
 
-#include "blurayfs/common/error.hpp"
+#include "rurifs/common/error.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 ChunkSize ChunkSize::from_bytes(std::size_t bytes) noexcept {
   const std::size_t aligned = (bytes / kEccBlockSize) * kEccBlockSize;
@@ -25,4 +25,4 @@ Result<TransferUnit> TransferUnit::create(ChunkSize chunk, std::uint32_t max_tra
   return TransferUnit(aligned);
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -1,4 +1,4 @@
-#include "blurayfs/fuse/mount_diagnostics.hpp"
+#include "rurifs/fuse/mount_diagnostics.hpp"
 
 #include <gtest/gtest.h>
 
@@ -8,9 +8,9 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/error.hpp"
+#include "rurifs/common/error.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 std::string describe(ErrorCode code, std::string detail) {
@@ -112,7 +112,7 @@ TEST(MountDiagnosticsTest, IncludesGuidanceForDeviceIo) {
   EXPECT_FALSE(guidance_line(describe(ErrorCode::kDeviceIo, "detail")).empty());
 }
 
-// 構造カバレッジ上は 1 種踏めば足りるが、案内が無いことを明示するため全 16 種を列挙する。
+// 構造カバレッジ上は 1 種踏めば足りるが、案内が無いことを明示するため全種を列挙する。
 // `kInvalidOption` は `describe_mount_failure()` を通らない経路でのみ生成される。
 // TU-55-14
 TEST(MountDiagnosticsTest, HasNoGuidanceLineForCodesThatDoNotReachMountFailure) {
@@ -124,6 +124,7 @@ TEST(MountDiagnosticsTest, HasNoGuidanceLineForCodesThatDoNotReachMountFailure) 
       ErrorCode::kIcbCycleDetected,
       ErrorCode::kBrokenSymlink,
       ErrorCode::kInvalidTimestamp,
+      ErrorCode::kInvalidUniqueId,
       ErrorCode::kNotFound,
       ErrorCode::kNotDirectory,
       ErrorCode::kIsDirectory,
@@ -132,7 +133,12 @@ TEST(MountDiagnosticsTest, HasNoGuidanceLineForCodesThatDoNotReachMountFailure) 
       ErrorCode::kNoDataAtOffset,
       ErrorCode::kNameTooLong,
       ErrorCode::kPermissionDenied,
-      ErrorCode::kReadOnly,
+      ErrorCode::kNoSpace,
+      ErrorCode::kNotSupported,
+      ErrorCode::kExists,
+      ErrorCode::kNotEmpty,
+      ErrorCode::kTooManyLinks,
+      ErrorCode::kTooBig,
   };
 
   for (const ErrorCode code : codes) {
@@ -169,21 +175,47 @@ TEST(MountDiagnosticsTest, HasGuidanceForUnreadableStructureFailures) {
 }
 
 // TU-55-23
-TEST(MountDiagnosticsTest, DoesNotPointUsersToBlurayfsDumpForAnUnsupportedFormat) {
+TEST(MountDiagnosticsTest, DoesNotPointUsersToRurifsDumpForAnUnsupportedFormat) {
   EXPECT_EQ(
-      guidance_line(describe(ErrorCode::kUnsupportedFormat, "blank medium")).find("blurayfs-dump"),
+      guidance_line(describe(ErrorCode::kUnsupportedFormat, "blank medium")).find("rurifs-dump"),
       std::string::npos);
 }
 
 // TU-55-24
-TEST(MountDiagnosticsTest, DoesNotPointUsersToBlurayfsDumpForUnreadableStructures) {
+TEST(MountDiagnosticsTest, DoesNotPointUsersToRurifsDumpForUnreadableStructures) {
   for (const ErrorCode code : {ErrorCode::kTruncatedDescriptor, ErrorCode::kBadTagChecksum,
                                ErrorCode::kBadTagCrc, ErrorCode::kTagLocationMismatch,
                                ErrorCode::kUnknownDescriptor, ErrorCode::kCorruptExtentList}) {
-    EXPECT_EQ(guidance_line(describe(code, "detail")).find("blurayfs-dump"), std::string::npos)
+    EXPECT_EQ(guidance_line(describe(code, "detail")).find("rurifs-dump"), std::string::npos)
         << to_string(code);
   }
 }
 
+// TU-55-25
+TEST(MountDiagnosticsTest, IncludesGuidanceForReadOnly) {
+  EXPECT_FALSE(guidance_line(describe(ErrorCode::kReadOnly, "detail")).empty());
+}
+
+// TU-55-26
+TEST(MountDiagnosticsTest, GivesNoGuidanceForJournalErrors) {
+  EXPECT_TRUE(guidance_line(describe(ErrorCode::kHostIo, "detail")).empty());
+}
+
+// TU-55-27
+TEST(MountDiagnosticsTest, PointsToTheOptionsForAJournalThatCannotBeApplied) {
+  const std::string guidance = guidance_line(describe(ErrorCode::kJournalNotApplied, "detail"));
+
+  EXPECT_NE(guidance.find("-o ro"), std::string::npos);
+  EXPECT_NE(guidance.find("-o recovery=partial"), std::string::npos);
+}
+
+// TU-55-28
+TEST(MountDiagnosticsTest, PointsOnlyToReadOnlyForADiscThatCannotBeRecovered) {
+  const std::string guidance = guidance_line(describe(ErrorCode::kDiscNotRecovered, "detail"));
+
+  EXPECT_NE(guidance.find("-o ro"), std::string::npos);
+  EXPECT_EQ(guidance.find("recovery=partial"), std::string::npos);
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

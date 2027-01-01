@@ -1,4 +1,4 @@
-#include "blurayfs/udf/xattr_mapper.hpp"
+#include "rurifs/udf/xattr_mapper.hpp"
 
 #include <algorithm>
 #include <array>
@@ -9,18 +9,18 @@
 #include <string>
 #include <utility>
 
-#include "blurayfs/udf/byte_reader.hpp"
-#include "blurayfs/udf/extended_attribute.hpp"
+#include "rurifs/udf/byte_reader.hpp"
+#include "rurifs/udf/extended_attribute.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 namespace {
 
 constexpr std::string_view kDescriptorLabel = "XattrMapper";
 
-// `*blurayfs Linux XATTR` の可変部の固定長 (名前長 4 + 値長 4)。
+// `*rurifs Linux XATTR` の可変部の固定長 (名前長 4 + 値長 4)。
 // ヘッダチェックサムは `ExtendedAttributeParser` が取り除いた後である。
-constexpr std::size_t kBlurayfsHeaderSize = 8;
+constexpr std::size_t kRurifsHeaderSize = 8;
 
 constexpr std::size_t kMaxNameLength = 255;
 
@@ -37,9 +37,11 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 5> kKnownUdf
 }};
 
 // 公開してよい名前空間 (F-15)。
-//
-// `system.` は POSIX ACL の名前空間であり MVP では扱わない。
 constexpr std::array<std::string_view, 3> kAllowedNamespaces{"user.", "security.", "trusted."};
+
+// `system.` のうち公開する名前（POSIX ACL。F-29）。
+constexpr std::array<std::string_view, 2> kAclNames{"system.posix_acl_access",
+                                                    "system.posix_acl_default"};
 
 // 失敗の記録に要る文脈。`map()` の 1 回の呼び出しの間、値が変わらない。
 struct FailureContext {
@@ -72,6 +74,9 @@ bool is_exposable_name(std::string_view name) {
   if (name.empty() || name.size() > kMaxNameLength) {
     return false;
   }
+  if (std::ranges::find(kAclNames, name) != kAclNames.end()) {
+    return true;
+  }
   return std::ranges::any_of(kAllowedNamespaces,
                              [name](std::string_view prefix) { return name.starts_with(prefix); });
 }
@@ -82,34 +87,34 @@ std::string_view known_udf_name(std::string_view identifier) {
   return found == kKnownUdfAttributes.end() ? std::string_view{} : found->second;
 }
 
-std::optional<XattrEntry> decode_blurayfs_xattr(const RawExtendedAttribute& attribute,
-                                                std::size_t max_value_bytes,
-                                                const FailureContext& context) {
+std::optional<XattrEntry> decode_rurifs_xattr(const RawExtendedAttribute& attribute,
+                                              std::size_t max_value_bytes,
+                                              const FailureContext& context) {
   ByteReader reader(attribute.payload);
   const Result<std::uint32_t> name_length = reader.le32();
   const Result<std::uint32_t> value_length = reader.le32();
   if (value_length.error_if_failed() != nullptr) {
-    report(context, ErrorCode::kTruncatedDescriptor, "blurayfs xattr header is incomplete");
+    report(context, ErrorCode::kTruncatedDescriptor, "rurifs xattr header is incomplete");
     return std::nullopt;
   }
   const std::size_t name_size = *name_length.value_or_null();
   const std::size_t value_size = *value_length.value_or_null();
-  if (name_size + value_size + kBlurayfsHeaderSize > attribute.payload.size()) {
+  if (name_size + value_size + kRurifsHeaderSize > attribute.payload.size()) {
     report(context, ErrorCode::kTruncatedDescriptor,
-           "blurayfs xattr name and value exceed the attribute");
+           "rurifs xattr name and value exceed the attribute");
     return std::nullopt;
   }
   if (value_size > max_value_bytes) {
-    report(context, ErrorCode::kUnsupportedFormat, "blurayfs xattr value exceeds the size limit");
+    report(context, ErrorCode::kUnsupportedFormat, "rurifs xattr value exceeds the size limit");
     return std::nullopt;
   }
 
   // ここから先は上の検査で長さが足りていることが分かっているため、
   // 可変部を直接切り出す (読み出しの失敗が起こり得ない形にする)。
   const std::span<const std::byte> body(attribute.payload);
-  const std::span<const std::byte> name_span = body.subspan(kBlurayfsHeaderSize, name_size);
+  const std::span<const std::byte> name_span = body.subspan(kRurifsHeaderSize, name_size);
   const std::span<const std::byte> value_span =
-      body.subspan(kBlurayfsHeaderSize + name_size, value_size);
+      body.subspan(kRurifsHeaderSize + name_size, value_size);
   XattrEntry entry;
   for (const std::byte character : name_span) {
     entry.name.push_back(static_cast<char>(character));
@@ -129,8 +134,8 @@ std::optional<XattrEntry> map_attribute(const RawExtendedAttribute& attribute,
     // 名前を決められない。`InodeAttr` の側で使う。
     return std::nullopt;
   }
-  if (*attribute.identifier == kBlurayfsXattrIdentifier) {
-    return decode_blurayfs_xattr(attribute, max_value_bytes, context);
+  if (*attribute.identifier == kRurifsXattrIdentifier) {
+    return decode_rurifs_xattr(attribute, max_value_bytes, context);
   }
   const std::string_view name = known_udf_name(*attribute.identifier);
   if (name.empty()) {
@@ -174,4 +179,4 @@ std::vector<XattrEntry> XattrMapper::map(std::span<const RawExtendedAttribute> a
   return entries;
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

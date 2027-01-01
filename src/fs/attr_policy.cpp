@@ -1,14 +1,14 @@
-#include "blurayfs/fs/attr_policy.hpp"
+#include "rurifs/fs/attr_policy.hpp"
 
 #include <sys/stat.h>
 
 #include <cstdint>
 #include <optional>
 
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/fs/metadata_tree.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/fs/metadata_tree.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 // `st_mode` のうち本ポリシーが組み立て直す部分。種別ビットはここに含まれない。
@@ -39,4 +39,4 @@ InodeAttr AttrPolicy::apply(InodeAttr attr) const noexcept {
   return attr;
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

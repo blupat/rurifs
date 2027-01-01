@@ -100,7 +100,7 @@ Docker の既定プロファイルへ規則を 1 件だけ追加したもので�
 
 | 環境変数 | 既定値 | 用途 |
 |---------|-------|------|
-| `SANITIZER_CXX_COMPILER` | `clang++-20` | C++ コンパイラ |
+| `SANITIZER_CXX_COMPILER` | `clang++` | C++ コンパイラ |
 | `SANITIZER_C_COMPILER` | 未設定 | **設定したときだけ** C 側も構成する |
 
 `project()` に `C` を含まないプロジェクトへ `CMAKE_C_COMPILER` を渡すと

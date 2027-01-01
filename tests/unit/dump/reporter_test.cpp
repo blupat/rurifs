@@ -1,4 +1,4 @@
-#include "blurayfs/dump/reporter.hpp"
+#include "rurifs/dump/reporter.hpp"
 
 #include <gtest/gtest.h>
 
@@ -13,10 +13,10 @@
 #include <sstream>
 #include <string_view>
 
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/dump/text_reporter.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/dump/text_reporter.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 // TU-21-30
@@ -34,7 +34,6 @@ TEST(ReporterTest, NamesEverySection) {
 // TU-21-31
 TEST(ReporterTest, NamesOutOfRangeValuesAsUnknown) {
   EXPECT_EQ(to_string(static_cast<Section>(0xFFU)), "unknown");
-  EXPECT_EQ(to_string(static_cast<TargetKind>(0xFFU)), "unknown");
 }
 
 // TU-21-32
@@ -48,12 +47,6 @@ TEST(ReporterTest, ParsesEverySectionNameBackToItsValue) {
 TEST(ReporterTest, RejectsAnUnknownSectionName) {
   EXPECT_EQ(parse_section("bogus"), std::nullopt);
   EXPECT_EQ(parse_section(""), std::nullopt);
-}
-
-// TU-21-36
-TEST(ReporterTest, NamesEveryTargetKind) {
-  EXPECT_EQ(to_string(TargetKind::kImage), "image");
-  EXPECT_EQ(to_string(TargetKind::kDevice), "device");
 }
 
 // TU-21-37
@@ -102,7 +95,7 @@ TEST(ReporterTest, DestroysAReporterThroughTheBasePointer) {
                               .files_referencing_unrecorded = std::nullopt,
                               .format_support = std::nullopt,
                               .xattr = std::nullopt,
-                              .target_kind = TargetKind::kImage,
+                              .capacity = std::nullopt,
                               .failures = ParseFailureLog{1},
                               .statistics = StatisticsView{},
                               .hexdump = {},
@@ -112,7 +105,8 @@ TEST(ReporterTest, DestroysAReporterThroughTheBasePointer) {
                                .format = Format::kText,
                                .hexdump = std::nullopt,
                                .path = std::nullopt,
-                               .exclusive = true},
+                               .exclusive = true,
+                               .journal = std::nullopt},
                    out);
   EXPECT_FALSE(out.str().empty());
 
@@ -169,4 +163,4 @@ TEST(ReporterTest, PadsYearsBelowFourDigitsAndKeepsAFiveDigitYear) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

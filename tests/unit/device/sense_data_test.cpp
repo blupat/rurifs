@@ -1,14 +1,17 @@
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/device/sense_data.hpp"
 
 #include <gtest/gtest.h>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
-namespace blurayfs {
+#include "rurifs/device/optical_device.hpp"
+
+namespace rurifs {
 namespace {
 
 std::vector<std::byte> make_fixed_sense(std::uint8_t response_code, std::uint8_t sense_key,
@@ -74,7 +77,7 @@ TEST(ParseSenseTest, ExtractsKeyAscAndAscqFromFixedFormat) {
   EXPECT_EQ(sense->ascq, 0x04U);
 }
 
-// 遅延エラー (71h) も固定形式として解釈する。
+// Deferred Error (71h) も固定形式として解釈する。
 // TU-07-12
 TEST(ParseSenseTest, AcceptsDeferredResponseCode) {
   const std::vector<std::byte> buffer = make_fixed_sense(0x71, kSenseKeyUnitAttention, 0x28, 0x00);
@@ -82,6 +85,32 @@ TEST(ParseSenseTest, AcceptsDeferredResponseCode) {
   const auto sense = parse_sense(buffer);
   ASSERT_TRUE(sense.has_value());
   EXPECT_EQ(sense->sense_key, kSenseKeyUnitAttention);
+}
+
+// TU-07-34
+TEST(ParseSenseTest, DoesNotMarkACurrentErrorAsDeferred) {
+  // Given
+  const std::vector<std::byte> buffer = make_fixed_sense(0x70, kSenseKeyMediumError, 0x0C, 0x00);
+
+  // When
+  const std::optional<SenseData> sense = parse_sense(buffer);
+
+  // Then
+  ASSERT_TRUE(sense.has_value());
+  EXPECT_FALSE(sense->is_deferred);
+}
+
+// TU-07-35
+TEST(ParseSenseTest, MarksADeferredError) {
+  // Given
+  const std::vector<std::byte> buffer = make_fixed_sense(0x71, kSenseKeyMediumError, 0x0C, 0x00);
+
+  // When
+  const std::optional<SenseData> sense = parse_sense(buffer);
+
+  // Then
+  ASSERT_TRUE(sense.has_value());
+  EXPECT_TRUE(sense->is_deferred);
 }
 
 // 上位ビット (VALID) と Sense Key 上位 4 bit を落とす。
@@ -207,5 +236,64 @@ TEST(SenseDataTest, SensesOtherThanNotReadyHaveNoNotReadyReason) {
             NotReadyReason::kOther);
 }
 
+// TU-07-26
+TEST(SenseDataTest, FormatInProgressIsRecognised) {
+  EXPECT_TRUE(is_format_in_progress(
+      SenseData{kSenseKeyNotReady, kAscLogicalUnitNotReady, kAscqFormatInProgress}));
+}
+
+// TU-07-27
+TEST(SenseDataTest, FormatInProgressNeedsNotReady) {
+  EXPECT_FALSE(is_format_in_progress(
+      SenseData{kSenseKeyNoSense, kAscLogicalUnitNotReady, kAscqFormatInProgress}));
+}
+
+// TU-07-28
+TEST(SenseDataTest, FormatInProgressNeedsLogicalUnitNotReady) {
+  EXPECT_FALSE(is_format_in_progress(
+      SenseData{kSenseKeyNotReady, kAscMediumNotPresent, kAscqFormatInProgress}));
+}
+
+// TU-07-29
+TEST(SenseDataTest, FormatInProgressNeedsTheFormatAscq) {
+  EXPECT_FALSE(is_format_in_progress(
+      SenseData{kSenseKeyNotReady, kAscLogicalUnitNotReady, kAscqBecomingReady}));
+}
+
+std::vector<std::byte> fixed_sense_with_progress(std::uint8_t sense_key_specific) {
+  std::vector<std::byte> buffer(kRequestSenseDataSize, std::byte{0});
+  buffer[0] = std::byte{0x70};
+  buffer[15] = std::byte{sense_key_specific};
+  buffer[16] = std::byte{0x80};
+  buffer[17] = std::byte{0x00};
+  return buffer;
+}
+
+// TU-07-30
+TEST(ParseSenseTest, ReadsTheProgressIndicationWhenSksvIsSet) {
+  EXPECT_EQ(parse_progress_indication(fixed_sense_with_progress(0x80)),
+            std::optional<std::uint16_t>{0x8000});
+}
+
+// TU-07-31
+TEST(ParseSenseTest, IgnoresTheProgressIndicationWhenSksvIsClear) {
+  EXPECT_FALSE(parse_progress_indication(fixed_sense_with_progress(0x00)).has_value());
+}
+
+// TU-07-32
+TEST(ParseSenseTest, IgnoresTheProgressIndicationOfAShortSense) {
+  std::vector<std::byte> buffer = fixed_sense_with_progress(0x80);
+  buffer.resize(kRequestSenseDataSize - 1);
+  EXPECT_FALSE(parse_progress_indication(buffer).has_value());
+}
+
+// TU-07-33
+TEST(SenseDataTest, RecognisesAMediumFormatCorrupted) {
+  EXPECT_TRUE(
+      is_medium_format_corrupted(SenseData{kSenseKeyMediumError, kAscFormatCorrupted, 0x00}));
+  EXPECT_FALSE(
+      is_medium_format_corrupted(SenseData{kSenseKeyNotReady, kAscMediumNotPresent, 0x00}));
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

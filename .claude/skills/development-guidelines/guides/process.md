@@ -320,7 +320,7 @@ for (const auto& id : ids) result.push_back(task_map.at(id));
 **自動化項目と採用ツール**:
 
 1. **ビルド**
-   - **CMake 3.20+**
+   - **CMake 3.24+**
      - クロスプラットフォームなビルドシステム
      - `CMAKE_EXPORT_COMPILE_COMMANDS=ON` で `compile_commands.json` を生成
      - 設定ファイル: `CMakeLists.txt`
@@ -400,9 +400,9 @@ ctest --test-dir build --output-on-failure
 ```bash
 # 計装ビルド(通常ビルドとは別ディレクトリ)
 cmake -B build-coverage -S . -G Ninja \
-  -DCMAKE_CXX_COMPILER=clang++-20 \
+  -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_BUILD_TYPE=Debug \
-  -DCMAKE_CXX_FLAGS="-fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc -O0 -g" \
+  -DCMAKE_CXX_FLAGS="-fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc -fprofile-update=atomic -O0 -g" \
   -DCMAKE_EXE_LINKER_FLAGS="-fprofile-instr-generate -fcoverage-mapping"
 cmake --build build-coverage
 ```

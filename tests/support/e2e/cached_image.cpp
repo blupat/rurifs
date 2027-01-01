@@ -7,11 +7,11 @@
 #include <string>
 #include <system_error>
 
-namespace blurayfs::e2e {
+namespace rurifs::e2e {
 namespace {
 
 std::filesystem::path cache_root() {
-  return std::filesystem::path(BLURAYFS_SOURCE_DIR) / ".cache" / "e2e-images";
+  return std::filesystem::path(RURIFS_SOURCE_DIR) / ".cache" / "e2e-images";
 }
 
 std::filesystem::path cached_image_path(std::string_view name, std::string_view revision) {
@@ -84,4 +84,4 @@ std::filesystem::path ensure_cached_image(
   return path;
 }
 
-}  // namespace blurayfs::e2e
+}  // namespace rurifs::e2e

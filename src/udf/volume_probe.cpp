@@ -1,4 +1,4 @@
-#include "blurayfs/udf/volume_probe.hpp"
+#include "rurifs/udf/volume_probe.hpp"
 
 #include <algorithm>
 #include <array>
@@ -13,9 +13,9 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/error.hpp"
+#include "rurifs/common/error.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 struct VolumeProbe::SequenceContents {
   std::unique_ptr<PrimaryVolumeDescriptor> primary;
@@ -107,12 +107,23 @@ void record_failure(ParseFailureLog& failures, Lba lba, std::string_view descrip
 
 Result<std::vector<std::byte>> read_block(DeviceSession& session, Lba lba) {
   std::vector<std::byte> block(kLogicalBlockSize, std::byte{0});
-  Result<std::size_t> transferred = session.read10(lba, 1, block);
-  const Error* failure = transferred.error_if_failed();
-  if (failure != nullptr) {
-    return *failure;
+  const Result<std::size_t> transferred = session.read10(lba, 1, block);
+  const std::size_t* count = transferred.value_or_null();
+  if (count == nullptr) {
+    return *transferred.error_if_failed();
+  }
+  if (*count < block.size()) {
+    return Error{.code = ErrorCode::kDeviceIo,
+                 .sense = std::nullopt,
+                 .lba = lba,
+                 .detail = "READ(10) transferred less than one block"};
   }
   return block;
+}
+
+bool has_extent(std::uint32_t extent_length) noexcept {
+  constexpr std::uint32_t kExtentLengthMask = 0x3FFFFFFFU;
+  return (extent_length & kExtentLengthMask) != 0;
 }
 
 Error blank_medium() {
@@ -755,12 +766,17 @@ Result<void> VolumeProbe::interpret_partition_maps(const SequenceContents& conte
       // が担い、そこで改めて失敗として扱われる。
     }
 
-    layout.partitions.push_back(PartitionEntry{.reference_number = reference_number,
-                                               .kind = kind,
-                                               .starting_location = partition->starting_location,
-                                               .length_blocks = partition->length,
-                                               .free_blocks = 0,
-                                               .metadata_payload = metadata_payload});
+    layout.partitions.push_back(PartitionEntry{
+        .reference_number = reference_number,
+        .kind = kind,
+        .starting_location = partition->starting_location,
+        .length_blocks = partition->length,
+        .free_blocks = 0,
+        .metadata_payload = metadata_payload,
+        .access_type = partition->access_type,
+        .has_unallocated_space_table = has_extent(partition->unallocated_space_table_length),
+        .has_unallocated_space_bitmap = has_extent(partition->unallocated_space_bitmap_length),
+        .unallocated_space_bitmap_block = partition->unallocated_space_bitmap_position});
   }
   return {};
 }
@@ -817,14 +833,18 @@ void VolumeProbe::read_integrity(DeviceSession& session,
     return;
   }
 
-  layout.integrity = LvidState{.recording_time = integrity->recording_time,
+  layout.integrity = LvidState{.location = lba,
+                               .recording_time = integrity->recording_time,
                                .integrity_type = integrity->integrity_type,
                                .next_unique_id = integrity->next_unique_id,
                                .file_count = integrity->file_count,
                                .directory_count = integrity->directory_count,
                                .minimum_read_revision = integrity->minimum_read_revision,
                                .minimum_write_revision = integrity->minimum_write_revision,
-                               .maximum_write_revision = integrity->maximum_write_revision};
+                               .maximum_write_revision = integrity->maximum_write_revision,
+                               .implementation_id = integrity->implementation_id,
+                               .number_of_partitions = integrity->number_of_partitions,
+                               .has_implementation_use = integrity->has_implementation_use};
   apply_free_space(integrity->free_space_table, layout.partitions);
 }
 
@@ -844,4 +864,4 @@ void VolumeProbe::warn_unreadable_integrity(const std::string& detail) {
               "logical volume integrity descriptor is unreadable: " + detail);
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

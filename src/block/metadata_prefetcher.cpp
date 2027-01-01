@@ -1,12 +1,12 @@
-#include "blurayfs/block/metadata_prefetcher.hpp"
+#include "rurifs/block/metadata_prefetcher.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <utility>
 
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/device/sense_data.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 std::vector<Chunk> to_sorted_chunks(std::span<const PhysicalExtent> extents) {
@@ -115,6 +115,20 @@ std::span<const std::byte> ChunkStore::bytes(Lba lba, std::uint64_t block_count)
     return std::span<const std::byte>{entry.bytes}.subspan(offset, block_count * kLogicalBlockSize);
   }
   return {};
+}
+
+std::vector<std::byte> ChunkStore::copy_blocks(std::span<const PhysicalExtent> extents) const {
+  std::vector<std::byte> copied;
+  for (const PhysicalExtent& extent : extents) {
+    for (std::uint64_t index = 0; index < extent.block_count; ++index) {
+      const std::span<const std::byte> block = bytes(extent.start_lba + index, 1);
+      if (block.empty()) {
+        return {};
+      }
+      copied.insert(copied.end(), block.begin(), block.end());
+    }
+  }
+  return copied;
 }
 
 MetadataPrefetcher::MetadataPrefetcher(DeviceIoLock& lock, const RecordedRangeMap& range,
@@ -470,4 +484,4 @@ Result<void> MetadataPrefetcher::reread_by_ecc_block(DeviceSession& session, con
   return {};
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -1,4 +1,4 @@
-#include "blurayfs/common/error.hpp"
+#include "rurifs/common/error.hpp"
 
 #include <gtest/gtest.h>
 
@@ -6,7 +6,7 @@
 #include <set>
 #include <string_view>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::array kAllCodes = {
@@ -33,6 +33,7 @@ constexpr std::array kAllCodes = {
     ErrorCode::kIcbCycleDetected,
     ErrorCode::kBrokenSymlink,
     ErrorCode::kInvalidTimestamp,
+    ErrorCode::kInvalidUniqueId,
     ErrorCode::kNotFound,
     ErrorCode::kNotDirectory,
     ErrorCode::kIsDirectory,
@@ -42,6 +43,15 @@ constexpr std::array kAllCodes = {
     ErrorCode::kNameTooLong,
     ErrorCode::kPermissionDenied,
     ErrorCode::kReadOnly,
+    ErrorCode::kNoSpace,
+    ErrorCode::kNotSupported,
+    ErrorCode::kExists,
+    ErrorCode::kNotEmpty,
+    ErrorCode::kTooManyLinks,
+    ErrorCode::kTooBig,
+    ErrorCode::kHostIo,
+    ErrorCode::kJournalNotApplied,
+    ErrorCode::kDiscNotRecovered,
     ErrorCode::kInvalidOption,
 };
 
@@ -98,4 +108,4 @@ TEST(ErrorTest, OptionalMembersDefaultToUnset) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -4,9 +4,9 @@
 
 #include <cerrno>
 
-#include "blurayfs/device/system_calls.hpp"
+#include "rurifs/device/system_calls.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr const char* kNullDevice = "/dev/null";
@@ -34,7 +34,7 @@ TEST(PosixSystemCallsTest, ClosesAnOpenedDevice) {
 TEST(PosixSystemCallsTest, ReportsErrnoForMissingPath) {
   PosixSystemCalls calls;
 
-  const int fd = calls.open_device("/nonexistent/blurayfs/device", O_RDONLY);
+  const int fd = calls.open_device("/nonexistent/rurifs/device", O_RDONLY);
 
   EXPECT_EQ(fd, -1);
   EXPECT_EQ(calls.last_errno(), ENOENT);
@@ -81,9 +81,9 @@ TEST(PosixSystemCallsTest, StatModeReportsErrnoForMissingPath) {
   PosixSystemCalls calls;
   unsigned int mode = 0;
 
-  EXPECT_EQ(calls.stat_mode("/nonexistent/blurayfs/device", &mode), -1);
+  EXPECT_EQ(calls.stat_mode("/nonexistent/rurifs/device", &mode), -1);
   EXPECT_EQ(calls.last_errno(), ENOENT);
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -1,4 +1,4 @@
-#include "blurayfs/device/scsi_optical_device.hpp"
+#include "rurifs/device/scsi_optical_device.hpp"
 
 #include <fcntl.h>
 #include <gtest/gtest.h>
@@ -11,9 +11,9 @@
 #include <optional>
 #include <vector>
 
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/device/sense_data.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr int kFakeFd = 7;
@@ -474,4 +474,4 @@ TEST(ScsiOpticalDeviceTest, OpensForReadingAndWritingWithoutBlocking) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

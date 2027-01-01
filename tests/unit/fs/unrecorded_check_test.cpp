@@ -1,4 +1,4 @@
-#include "blurayfs/fs/unrecorded_check.hpp"
+#include "rurifs/fs/unrecorded_check.hpp"
 
 #include <gtest/gtest.h>
 
@@ -9,13 +9,13 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/fs/metadata_tree.hpp"
-#include "blurayfs/udf/partition_mapper.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/fs/metadata_tree.hpp"
+#include "rurifs/udf/partition_mapper.hpp"
 #include "support/fixture/recorded_range_fixture.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr Lba kPartitionStart = 100;
@@ -190,7 +190,7 @@ TEST(UnrecordedCheckTest, ReportsTheCountTheFirstPathsAndTheTruncatedRest) {
   EXPECT_TRUE(contains(lines[0], "7 files reference unrecorded areas"));
   EXPECT_TRUE(contains(lines[1], "  /a"));
   EXPECT_TRUE(contains(lines[5], "  /e"));
-  EXPECT_TRUE(contains(lines[6], "... 2 more (truncated; see blurayfs-dump --section=tree)"));
+  EXPECT_TRUE(contains(lines[6], "... 2 more (truncated; see rurifs-dump --section=tree)"));
 }
 
 // TU-60-10
@@ -207,4 +207,4 @@ TEST(UnrecordedCheckTest, ReportsNothingWhenNoFileIsUnrecorded) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

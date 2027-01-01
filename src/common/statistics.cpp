@@ -1,6 +1,6 @@
-#include "blurayfs/common/statistics.hpp"
+#include "rurifs/common/statistics.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 StatisticsView Statistics::snapshot() const {
   StatisticsView view;
@@ -15,6 +15,17 @@ StatisticsView Statistics::snapshot() const {
   view.metadata_extent_bytes = metadata_extent_bytes.load(std::memory_order_relaxed);
   view.chunk_bytes = chunk_bytes.load(std::memory_order_relaxed);
   view.transfer_bytes = transfer_bytes.load(std::memory_order_relaxed);
+  view.flush_rounds = flush_rounds.load(std::memory_order_relaxed);
+  view.flush_rounds_started = flush_rounds_started.load(std::memory_order_relaxed);
+  view.flush_throttles = flush_throttles.load(std::memory_order_relaxed);
+  view.flushed_ecc_blocks = flushed_ecc_blocks.load(std::memory_order_relaxed);
+  view.flushed_data_bytes = flushed_data_bytes.load(std::memory_order_relaxed);
+  view.padding_flush_interval = padding_flush_interval.load(std::memory_order_relaxed);
+  view.padding_dirty_limit = padding_dirty_limit.load(std::memory_order_relaxed);
+  view.padding_low_space = padding_low_space.load(std::memory_order_relaxed);
+  view.padding_unmount = padding_unmount.load(std::memory_order_relaxed);
+  view.fallocate_calls = fallocate_calls.load(std::memory_order_relaxed);
+  view.fallocate_bytes = fallocate_bytes.load(std::memory_order_relaxed);
   return view;
 }
 
@@ -22,4 +33,4 @@ void add_counter(std::atomic<std::uint64_t>& counter, std::uint64_t amount) noex
   counter.fetch_add(amount, std::memory_order_relaxed);
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

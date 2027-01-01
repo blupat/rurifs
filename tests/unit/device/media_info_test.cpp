@@ -1,4 +1,4 @@
-#include "blurayfs/device/media_info.hpp"
+#include "rurifs/device/media_info.hpp"
 
 #include <gtest/gtest.h>
 
@@ -10,9 +10,9 @@
 #include <string_view>
 #include <vector>
 
-#include "blurayfs/common/error.hpp"
+#include "rurifs/common/error.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 std::vector<std::byte> make_configuration(std::uint16_t profile) {
@@ -409,5 +409,168 @@ TEST(MediaInfoTest, ReadsTheFreeBlocksOfATrack) {
   EXPECT_EQ(track->free_blocks, 0x00738AE0U);
 }
 
+std::vector<std::byte> format_capacities(std::uint8_t list_length, std::uint8_t descriptor_type) {
+  std::vector<std::byte> response(kFormatCapacitiesResponseSize, std::byte{0});
+  response[3] = std::byte{list_length};
+  response[4] = std::byte{0x00};
+  response[5] = std::byte{0xBA};
+  response[6] = std::byte{0x73};
+  response[7] = std::byte{0x00};
+  response[8] = std::byte{descriptor_type};
+  return response;
+}
+
+// TU-24-51
+TEST(MediaInfoTest, ReadsAnUnformattedCapacityDescriptor) {
+  // When
+  const Result<FormatCapacity> parsed = parse_format_capacity(format_capacities(8, 0x01));
+
+  // Then
+  const FormatCapacity* capacity = parsed.value_or_null();
+  ASSERT_NE(capacity, nullptr);
+  EXPECT_EQ(capacity->type, CapacityDescriptorType::kUnformatted);
+  EXPECT_EQ(capacity->blocks, 12219136U);
+}
+
+// TU-24-52
+TEST(MediaInfoTest, ReadsAFormattedCapacityDescriptor) {
+  const Result<FormatCapacity> parsed = parse_format_capacity(format_capacities(8, 0x02));
+
+  const FormatCapacity* capacity = parsed.value_or_null();
+  ASSERT_NE(capacity, nullptr);
+  EXPECT_EQ(capacity->type, CapacityDescriptorType::kFormatted);
+}
+
+// TU-24-53
+TEST(MediaInfoTest, ReadsAnUnknownCapacityDescriptor) {
+  const Result<FormatCapacity> parsed = parse_format_capacity(format_capacities(8, 0x03));
+
+  const FormatCapacity* capacity = parsed.value_or_null();
+  ASSERT_NE(capacity, nullptr);
+  EXPECT_EQ(capacity->type, CapacityDescriptorType::kUnknownCapacity);
+}
+
+void expect_device_io(const Result<FormatCapacity>& parsed) {
+  const Error* error = parsed.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+}
+
+// TU-24-54
+TEST(MediaInfoTest, RejectsAReservedCapacityDescriptorType) {
+  expect_device_io(parse_format_capacity(format_capacities(8, 0x00)));
+}
+
+// TU-24-55
+TEST(MediaInfoTest, RejectsAShortFormatCapacitiesResponse) {
+  std::vector<std::byte> response = format_capacities(8, 0x01);
+  response.resize(kFormatCapacitiesResponseSize - 1);
+  expect_device_io(parse_format_capacity(response));
+}
+
+// TU-24-56
+TEST(MediaInfoTest, RejectsAnEmptyCapacityList) {
+  expect_device_io(parse_format_capacity(format_capacities(0, 0x01)));
+}
+
+std::vector<std::byte> make_streaming_response(std::uint16_t code, std::uint8_t current,
+                                               std::uint8_t flags) {
+  std::vector<std::byte> response = make_feature_response(code, current);
+  response[kConfigurationHeaderSize + 4] = std::byte{flags};
+  return response;
+}
+
+bool stream_writing(std::span<const std::byte> response) {
+  const Result<bool> parsed = parse_stream_writing(response);
+  const bool* value = parsed.value_or_null();
+  EXPECT_NE(value, nullptr);
+  return value != nullptr && *value;
+}
+
+// TU-24-57
+TEST(MediaInfoTest, StreamWritingIsTrueWhenCurrentAndSwAreSet) {
+  EXPECT_TRUE(stream_writing(make_streaming_response(kFeatureRealTimeStreaming, 0x01, 0x01)));
+}
+
+// TU-24-58
+TEST(MediaInfoTest, StreamWritingIsFalseWithoutSw) {
+  EXPECT_FALSE(stream_writing(make_streaming_response(kFeatureRealTimeStreaming, 0x01, 0x00)));
+}
+
+// TU-24-59
+TEST(MediaInfoTest, StreamWritingIsFalseWhenTheFeatureIsNotCurrent) {
+  EXPECT_FALSE(stream_writing(make_streaming_response(kFeatureRealTimeStreaming, 0x00, 0x01)));
+}
+
+// TU-24-60
+TEST(MediaInfoTest, StreamWritingIsFalseForAHeaderOnlyResponse) {
+  const std::vector<std::byte> response(kConfigurationHeaderSize, std::byte{0});
+  EXPECT_FALSE(stream_writing(response));
+}
+
+// TU-24-61
+TEST(MediaInfoTest, StreamWritingIsFalseForAnotherFeature) {
+  EXPECT_FALSE(stream_writing(make_streaming_response(kFeatureBdWrite, 0x01, 0x01)));
+}
+
+// TU-24-62
+TEST(MediaInfoTest, StreamWritingIsFalseWithoutTheFlagsByte) {
+  std::vector<std::byte> response = make_streaming_response(kFeatureRealTimeStreaming, 0x01, 0x01);
+  response.resize(kConfigurationHeaderSize + kFeatureDescriptorHeaderSize);
+  EXPECT_FALSE(stream_writing(response));
+}
+
+// TU-24-63
+TEST(MediaInfoTest, StreamWritingRejectsAResponseShorterThanTheHeader) {
+  const std::vector<std::byte> response(kConfigurationHeaderSize - 1, std::byte{0});
+  const Result<bool> parsed = parse_stream_writing(response);
+  const Error* error = parsed.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+}
+
+bool vnr_writing(std::span<const std::byte> response) {
+  const Result<bool> parsed = parse_vnr_writing(response);
+  const bool* value = parsed.value_or_null();
+  EXPECT_NE(value, nullptr);
+  return value != nullptr && *value;
+}
+
+// TU-24-64
+TEST(MediaInfoTest, VnrWritingIsTrueWhenCurrentAndSvnrAreSet) {
+  EXPECT_TRUE(vnr_writing(make_streaming_response(kFeatureBdWrite, 0x01, 0x01)));
+}
+
+// TU-24-65
+TEST(MediaInfoTest, VnrWritingIsFalseWithoutSvnr) {
+  EXPECT_FALSE(vnr_writing(make_streaming_response(kFeatureBdWrite, 0x01, 0x00)));
+}
+
+// TU-24-66
+TEST(MediaInfoTest, VnrWritingIsFalseWhenTheFeatureIsNotCurrent) {
+  EXPECT_FALSE(vnr_writing(make_streaming_response(kFeatureBdWrite, 0x00, 0x01)));
+}
+
+// TU-24-67
+TEST(MediaInfoTest, VnrWritingIsFalseForAnotherFeature) {
+  EXPECT_FALSE(vnr_writing(make_streaming_response(kFeatureRealTimeStreaming, 0x01, 0x01)));
+}
+
+// TU-24-68
+TEST(MediaInfoTest, VnrWritingIsFalseWithoutTheFlagsByte) {
+  std::vector<std::byte> response = make_streaming_response(kFeatureBdWrite, 0x01, 0x01);
+  response.resize(kConfigurationHeaderSize + kFeatureDescriptorHeaderSize);
+  EXPECT_FALSE(vnr_writing(response));
+}
+
+// TU-24-69
+TEST(MediaInfoTest, VnrWritingRejectsAResponseShorterThanTheHeader) {
+  const std::vector<std::byte> response(kConfigurationHeaderSize - 1, std::byte{0});
+  const Result<bool> parsed = parse_vnr_writing(response);
+  const Error* error = parsed.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

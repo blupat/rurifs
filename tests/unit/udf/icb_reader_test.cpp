@@ -1,13 +1,13 @@
-#include "blurayfs/udf/icb_reader.hpp"
+#include "rurifs/udf/icb_reader.hpp"
 
 #include <gtest/gtest.h>
 
 #include <chrono>
 #include <cstdint>
 
-#include "blurayfs/common/types.hpp"
+#include "rurifs/common/types.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 using std::chrono::days;
@@ -233,5 +233,64 @@ TEST(IcbReaderTest, DoesNotJudgeTheSubsecondFields) {
   EXPECT_FALSE(has_out_of_range_fields(stamp));
 }
 
+FileTime utc_time(int year, unsigned month, unsigned day, std::chrono::microseconds clock) {
+  return FileTime{std::chrono::sys_days{std::chrono::year{year} / std::chrono::month{month} /
+                                        std::chrono::day{day}}} +
+         clock;
+}
+
+// TU-57-21
+TEST(IcbReaderTest, ConvertsAPointIntoALocalTimestamp) {
+  // Given
+  const FileTime point = utc_time(2026, 11, 23,
+                                  std::chrono::hours{8} + std::chrono::minutes{30} +
+                                      std::chrono::seconds{15} + std::chrono::microseconds{123456});
+
+  // When
+  const Timestamp stamp = to_timestamp(point, 540);
+
+  // Then
+  EXPECT_EQ(stamp.type_and_timezone, 0x1000U | 540U);
+  EXPECT_EQ(stamp.year, 2026);
+  EXPECT_EQ(stamp.month, 11U);
+  EXPECT_EQ(stamp.day, 23U);
+  EXPECT_EQ(stamp.hour, 17U);
+  EXPECT_EQ(stamp.minute, 30U);
+  EXPECT_EQ(stamp.second, 15U);
+  EXPECT_EQ(stamp.centiseconds, 12U);
+  EXPECT_EQ(stamp.hundreds_of_microseconds, 34U);
+  EXPECT_EQ(stamp.microseconds, 56U);
+}
+
+// TU-57-22
+TEST(IcbReaderTest, ConvertsAPointIntoThePreviousDayWithANegativeOffset) {
+  // Given
+  const FileTime point = utc_time(2026, 1, 1, std::chrono::hours{2});
+
+  // When
+  const Timestamp stamp = to_timestamp(point, -300);
+
+  // Then
+  EXPECT_EQ(stamp.type_and_timezone, 0x1000U | (0x1000U - 300U));
+  EXPECT_EQ(stamp.year, 2025);
+  EXPECT_EQ(stamp.month, 12U);
+  EXPECT_EQ(stamp.day, 31U);
+  EXPECT_EQ(stamp.hour, 21U);
+}
+
+// TU-57-23
+TEST(IcbReaderTest, ConvertsATimestampBackToThePoint) {
+  // Given
+  const FileTime point = utc_time(2026, 11, 23,
+                                  std::chrono::hours{8} + std::chrono::minutes{30} +
+                                      std::chrono::seconds{15} + std::chrono::microseconds{123456});
+
+  // When
+  const FileTime back = to_time_point(to_timestamp(point, -90));
+
+  // Then
+  EXPECT_EQ(back, point);
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

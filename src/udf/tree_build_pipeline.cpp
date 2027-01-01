@@ -1,4 +1,4 @@
-#include "blurayfs/udf/tree_build_pipeline.hpp"
+#include "rurifs/udf/tree_build_pipeline.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -6,9 +6,9 @@
 #include <type_traits>
 #include <variant>
 
-#include "blurayfs/udf/format_support.hpp"
+#include "rurifs/udf/format_support.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::size_t kDiscardedFailureCapacity = 1;
@@ -47,10 +47,11 @@ TreeBuildWiring TreeBuildPipeline::wire(PartitionMapper& partitions, ParseFailur
                             .error = *transfer.error_if_failed()};
   }
 
-  reader_.emplace(statistics_, logger_, config_.retry, &RetryingBlockReader::sleep_for);
+  reader_.emplace(statistics_, logger_, RetryingBlockReader::Config{},
+                  &RetryingBlockReader::sleep_for);
   prefetcher_.emplace(lock_, range_, *reader_, statistics_, config_.chunk, *unit);
   prefetcher_->set_cache_limit(config_.metadata_cache_bytes);
-  descriptors_.emplace(*prefetcher_, partitions, logger_, config_.limits);
+  descriptors_.emplace(*prefetcher_, partitions, logger_);
   const Result<void> resolved =
       partitions.resolve_metadata(*prefetcher_, *descriptors_, failures, logger_);
   const Error* unresolved = resolved.error_if_failed();
@@ -98,4 +99,4 @@ Result<void> TreeStartAcceptance::accept(const VolumeLayout& layout) {
   return {};
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -1,11 +1,11 @@
-#include "blurayfs/common/types.hpp"
+#include "rurifs/common/types.hpp"
 
 #include <cstddef>
 #include <span>
 #include <string>
 #include <string_view>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 bool is_padding(std::uint8_t value) noexcept {
@@ -105,4 +105,4 @@ std::string EntityId::identifier_string() const {
   return result;
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

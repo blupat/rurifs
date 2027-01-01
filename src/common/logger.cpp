@@ -1,4 +1,4 @@
-#include "blurayfs/common/logger.hpp"
+#include "rurifs/common/logger.hpp"
 
 #include <syslog.h>
 
@@ -9,7 +9,7 @@
 #include <string_view>
 #include <utility>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 int syslog_priority(LogLevel level) noexcept {
@@ -114,4 +114,4 @@ void Logger::log(LogLevel level, const std::source_location& location, std::stri
   }
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

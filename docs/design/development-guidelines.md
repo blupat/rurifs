@@ -1,6 +1,6 @@
 # 開発ガイドライン (Development Guidelines)
 
-本書は blurayfs を実装する人が**日々従う規約と手順**を定める。
+本書は rurifs を実装する人が**日々従う規約と手順**を定める。
 
 他文書との境界は次のとおり。
 
@@ -96,7 +96,7 @@ clang-tidy が「ビルドが失敗する」なのは、ビルドに統合して
 
 | 対象 | 規則 | 例 |
 |------|------|-----|
-| 名前空間 | `lower_case` | `blurayfs` / `blurayfs::detail` |
+| 名前空間 | `lower_case` | `rurifs` / `rurifs::detail` |
 | クラス・構造体 | `PascalCase` | `VolumeProbe` / `SenseData` |
 | 列挙型 | `PascalCase` | `ErrorCode` |
 | 列挙子 | `k` + `PascalCase` | `kUnsupportedFormat` |
@@ -107,10 +107,10 @@ clang-tidy が「ビルドが失敗する」なのは、ビルドに統合して
 | 定数 (`constexpr` / `const` の静的変数) | `k` + `PascalCase` | `kSectorSize` |
 | テンプレート型パラメータ | `PascalCase` | `T` / `Handler` |
 
-**名前空間は単一の `blurayfs` とする。** レイヤーはディレクトリと `#include` のパスで表し、
-`blurayfs::udf` のようなレイヤーごとの入れ子を作らない
+**名前空間は単一の `rurifs` とする。** レイヤーはディレクトリと `#include` のパスで表し、
+`rurifs::udf` のようなレイヤーごとの入れ子を作らない
 （理由は [repository-structure.md](repository-structure.md)「ディレクトリと名前空間の対応」）。
-入れ子にしてよいのは `blurayfs::detail` のような**役割による区分**だけである。
+入れ子にしてよいのは `rurifs::detail` のような**役割による区分**だけである。
 
 **真偽値を返す関数・保持する変数**は `is_` / `has_` / `should_` / `can_` で始める。
 
@@ -147,8 +147,6 @@ CheckOptions:
   readability-identifier-naming.GlobalConstantPrefix: k
   readability-identifier-naming.ClassConstantCase: CamelCase
   readability-identifier-naming.ClassConstantPrefix: k
-  readability-identifier-naming.StaticConstantCase: CamelCase
-  readability-identifier-naming.StaticConstantPrefix: k
   readability-identifier-naming.TypeTemplateParameterCase: CamelCase
 ```
 
@@ -295,7 +293,7 @@ const auto& entries = mapper.entries();
 | 場面 | 使うもの |
 |------|---------|
 | 単独所有 | `std::unique_ptr<T>` |
-| 共有所有 | `std::shared_ptr<const T>`。**メタデータツリーのバージョン保持に限る**（[functional-design.md](functional-design.md)） |
+| 共有所有 | `std::shared_ptr<const T>`。**持ち主が複数あり、最後に手放すのがどれかを決められないときに限る**。例外は、読み込みの完了を待つスレッドが共有する状態（`PendingRead`）だけで、`const` を付けず、`BlockCache` のロックの下で書き換える |
 | 所有しない参照 | 参照 `T&` / `std::span<T>` / 生ポインタ（null を取りうる場合のみ）。コンストラクタで受けた依存は参照メンバとして持つ |
 | 連続バイト列 | `std::span<const std::byte>`。ポインタ + 長さの組を引き回さない |
 
@@ -313,7 +311,7 @@ const auto& entries = mapper.entries();
 Result<DescriptorTag> DescriptorFactory::verify_tag(std::span<const std::byte> raw,
                                                     Lba expected_lba) {
   if (raw.size() < kTagSize) {
-    return Error{ErrorCode::kTruncated, .detail = "tag size"};
+    return Error{.code = ErrorCode::kTruncatedDescriptor, .detail = "tag size"};
   }
   Result<DescriptorTag> tag = read_tag(raw);
   const DescriptorTag* parsed = tag.value_or_null();
@@ -321,7 +319,7 @@ Result<DescriptorTag> DescriptorFactory::verify_tag(std::span<const std::byte> r
     return *tag.error_if_failed();       // そのまま伝播させる
   }
   if (parsed->location != expected_lba) {
-    return Error{ErrorCode::kInvalidDescriptor, .lba = expected_lba};
+    return Error{.code = ErrorCode::kTagLocationMismatch, .lba = expected_lba};
   }
   return *parsed;
 }
@@ -337,7 +335,7 @@ Result<DescriptorTag> DescriptorFactory::verify_tag(std::span<const std::byte> r
 - `Error` に errno を入れない。errno への変換は `src/fuse/errno_map.cpp` だけが行う
 - `throw` を書かない。`std::bad_alloc` のみ送出されうるものとし、捕捉せず
   プロセス終了を許容する。**`catch (...)` で握り潰さない**
-- FUSE ハンドラとメディア交換を待つスレッドは C 境界・スレッド境界であり、
+- FUSE ハンドラは C 境界、rurifs が作るスレッドはスレッド境界であり、
   例外が漏れるとプロセスが落ちる。この 2 箇所は特に注意する
 
 ### `Result` から取り出す
@@ -602,8 +600,8 @@ if (tag_id == nullptr) { return *id.error_if_failed(); }
   子プロセスに残るのは fork を呼んだスレッドだけで、それより前に作ったスレッドは消える
 - スレッドは、libfuse がセッションを終わらせるシグナル（SIGHUP・SIGINT・SIGTERM）を止めた状態で作る。
   理由は functional-design-fuse.md「非メンバ関数: main.cpp の `on_` で始まる関数と main」の「シグナルの扱い」
-- blurayfs のスレッドから、自分のマウントポイントの下にあるファイルを読み書きしない。その操作はカーネルを
-  通って自分の FUSE の要求になり、要求を処理するスレッドを待つことになる（blurayfs で確かめてはいない）
+- rurifs のスレッドから、自分のマウントポイントの下にあるファイルを読み書きしない。その操作はカーネルを
+  通って自分の FUSE の要求になり、要求を処理するスレッドを待つことになる（rurifs で確かめてはいない）
 - 作るスレッドは、機能設計書に、目的・作る者・止める者を書く
 - 共有される可変状態は `std::atomic` かミューテックスで保護する。
   `Statistics` のカウンタは `std::atomic<std::uint64_t>` で、
@@ -618,7 +616,7 @@ if (tag_id == nullptr) { return *id.error_if_failed(); }
 
 | 対象 | 書き方 |
 |------|--------|
-| 本プロジェクトのヘッダ | `#include "blurayfs/udf/volume_probe.hpp"`（`include/` からの相対。同一ディレクトリでも `./` を使わない） |
+| 本プロジェクトのヘッダ | `#include "rurifs/udf/volume_probe.hpp"`（`include/` からの相対。同一ディレクトリでも `./` を使わない） |
 | 標準ライブラリ・システム・外部ライブラリ | `#include <span>` / `#include <fuse3/fuse_lowlevel.h>` |
 
 パスを常にヘッダルートからの絶対形にするのは、`#include` を見ただけで
@@ -664,8 +662,8 @@ if (tag_id == nullptr) { return *id.error_if_failed(); }
 ///
 /// @param session  ロック済みのデバイスセッション
 /// @return         成功時は VolumeLayout。
-///                 AVDP が 3 箇所いずれにも無い場合 kNoAnchorFound、
-///                 Tag の CRC 不一致は kInvalidDescriptor
+///                 AVDP が 3 箇所いずれにも無い場合 kUnsupportedFormat、
+///                 Tag の CRC 不一致は kBadTagCrc
 [[nodiscard]] Result<VolumeLayout> probe(DeviceSession& session);
 ```
 
@@ -692,7 +690,7 @@ if (tag_id == nullptr) { return *id.error_if_failed(); }
 ### ログ
 
 - 出力は `Logger` 経由。`std::cout` / `printf` を直接書かない
-  （`blurayfs-dump` の `Reporter` は例外で、これが標準出力の担当）
+  （`rurifs-dump` の `Reporter` は例外で、これが標準出力の担当）
 - ログにディスクの内容そのものを出さない。位置 (LBA)、種別、長さを出す
 - ホットパス（`read(2)` の 1 ブロックごと）にログを置かない
 
@@ -868,6 +866,7 @@ EXPECT_EQ(error->code, ErrorCode::kBadTagChecksum);
 
 - 外部依存は**インターフェース経由で差し替える**。
   ドライブは `OpticalDevice` の実装を差し替える（`ImageOpticalDevice`）
+- 状態を持たない関数を 1 つだけ差し替えるときは、インターフェースを作らず、既定値を持つ関数ポインタにする
 - **可能な限り本物の実装を使う。** 仮想ディスクイメージがあるため、
   UDF 解析系はモックではなく実データでテストできる
 - モックは「実物では再現できない条件」に限る。I/O エラー、Unit Attention、
@@ -908,7 +907,7 @@ llvm-cov は**計装されたものしか報告しない**。Clang が計装を�
 
 ```mermaid
 flowchart LR
-    D["develop"] -->|作る| W["作業ブランチ<br/>feature/* など"]
+    D["develop"] -->|作る| W["作業ブランチ<br/>feature/*"]
     W -->|作る| I["integrate/*"]
     I -->|PR / Squash and Merge| D
     D -->|PR / merge commit| M["main"]
@@ -919,10 +918,7 @@ flowchart LR
 |---------|------|
 | `main` | 公開する履歴。非公開リポジトリの `develop` → `main` の PR で更新する |
 | `develop` | 統合先。作業ブランチはここから作る |
-| `feature/[機能名]` | 作業ブランチ。機能追加。作業記録（`.steering/` と `ideas/`）を持ち、統合した後も消さない |
-| `fix/[対象]` | 作業ブランチ。バグ修正。作業記録（`.steering/` と `ideas/`）を持ち、統合した後も消さない |
-| `refactor/[対象]` | 作業ブランチ。挙動を変えないリファクタリング。作業記録（`.steering/` と `ideas/`）を持ち、統合した後も消さない |
-| `docs/[対象]` | 作業ブランチ。ドキュメントのみの変更。作業記録（`.steering/` と `ideas/`）を持ち、統合した後も消さない |
+| `feature/[対象]` | 作業ブランチ。機能追加・バグ修正・リファクタリング・ドキュメントの変更のどれにも使う。作業記録（`.steering/` と `ideas/`）を持ち、統合した後も消さない |
 | `integrate/[対象]` | 作業ブランチから作る統合用のブランチ。`.steering/` には `.gitkeep` だけを、`ideas/` には `initial-requirements.md` だけを残し、ほかを消す。PR を統合したら消す |
 
 - `integrate/*` → `develop` は Squash and Merge で統合する。squash commit のメッセージは PR のタイトルと説明から作る
@@ -941,7 +937,7 @@ flowchart LR
 | 作業記録 | `.steering/` の `.gitkeep` と `ideas/` の `initial-requirements.md` 以外のファイル |
 | 秘密情報 | gitleaks が検出したトークン・秘密鍵・パスワード |
 | `unversioned/` からの流入 | `unversioned/` 配下の追跡されたファイル、`docs/prd/`・`docs/plan/`・`docs/design/` から `unversioned/` 配下へのパス・リンク、バイナリファイル |
-| 個人情報 | メールアドレス（`noreply@anthropic.com` と `@users.noreply.github.com` を除く）、`/home/<名前>/`・`/Users/<名前>/` の絶対パス |
+| 個人情報 | メールアドレス、`/home/<名前>/`・`/Users/<名前>/` の絶対パス。`.github/publication-check-allow.txt` に `email` で書いたアドレスと、`home-user` で書いた名前の `/home/<名前>/` を除く |
 
 検査する範囲は、公開リポジトリに入るものに合わせて PR の種類で変える。
 
@@ -956,16 +952,20 @@ flowchart LR
 
 リリースのタグは、`develop` → `main` の PR を統合した後に、非公開リポジトリの `main` の merge commit に付ける。
 
-次の手順は `./tools/release.sh vX.Y.Z` が順に実行し、失敗した手順で止まる。手順 5 の前に、送るブランチ・タグ・コミット数を表示し、
-`y` が入力されたときだけ手順 5 と 6 で送る。
+次の手順は `./tools/release.sh vX.Y.Z` が順に実行し、失敗した手順で止まる。手順 6 の前に、送るブランチ・タグ・コミット数を表示し、
+`y` が入力されたときだけ手順 6 と 7 で送る。
 
 1. ローカルの `main` を `origin/main` まで fast-forward する（`main` をチェックアウトしていなければ `git fetch origin main:main`）
-2. `git fetch public-repo` の後、`python3 .github/scripts/publication_check.py --base public-repo/main --head main --mode merge` を実行する。
+2. `git archive main` で `main` の内容を一時ディレクトリへ取り出し、そこで `CXX=clang++ cmake --preset release -DBUILD_TESTING=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON`・
+   `cmake --build --preset release`・`ctest --preset release` を実行する。いずれかが失敗したら次の手順に進まない。
+   作業ツリーではなく取り出した内容で行うのは、チェックアウト中のブランチや未コミットの変更ではなく、タグを付ける `main` を検査するためである。
+   出荷構成でしか現れない不具合（`NDEBUG` と最適化の下での挙動）をタグを付ける前に見つけるために行う
+3. `git fetch public-repo` の後、`python3 .github/scripts/publication_check.py --base public-repo/main --head main --mode merge` を実行する。
    公開リポジトリに `main` が無いときは `--base` を省き、`main` の全履歴を検査する。終了コードが 0 でなければ次の手順に進まない
-3. `git tag -a vX.Y.Z -m "vX.Y.Z" <main の merge commit>` で注釈付きタグを作る。メッセージはバージョン名だけにする
-4. `git merge-base --is-ancestor vX.Y.Z main` で、タグが `main` に含まれることを確かめる。終了コードが 0 でなければ push しない
-5. `git push origin vX.Y.Z` で非公開リポジトリへ送る
-6. `git push --no-verify public-repo main vX.Y.Z` で公開リポジトリへ送る
+4. `git tag -a vX.Y.Z -m "vX.Y.Z" <main の merge commit>` で注釈付きタグを作る。メッセージはバージョン名だけにする
+5. `git merge-base --is-ancestor vX.Y.Z main` で、タグが `main` に含まれることを確かめる。終了コードが 0 でなければ push しない
+6. `git push origin vX.Y.Z` で非公開リポジトリへ送る
+7. `git push --no-verify public-repo main vX.Y.Z` で公開リポジトリへ送る
 
 - 公開リポジトリへは、送るタグを名前で指定する。`--tags` や `--mirror` で非公開リポジトリの参照をまとめて送らない。
   `main` に含まれないコミットを指すタグを送ると、そのコミットの祖先にある作業ブランチの履歴と作業記録が公開リポジトリに渡るため
@@ -1016,7 +1016,6 @@ squash の時点で `develop` が先へ進んでいると、統合後の `develo
 
 - [ ] `cmake --build --preset dev` がエラー・警告なしで通る
 - [ ] `ctest --preset dev` が全て緑
-- [ ] 出荷構成（`release`）でもビルドとテストが通る
 - [ ] sanitizer で該当箇所のテストが通る（`./scripts/sanitize.sh`。終了コード 2 は未検証を意味する）
 - [ ] 構造カバレッジの 5 ゲートすべてに合格（`./scripts/coverage.sh`）
 - [ ] clang-format 適用済み（pre-commit フックが通る）
@@ -1062,7 +1061,7 @@ Refs: F-xx
 - [ ] `Result` のエラーを握り潰していないか。伝播先で意味が保たれているか
 - [ ] 事前条件を作っていないか（誤った呼び方が書けない形になっているか）
 - [ ] 複合判定文の各条件が独立に真偽を取れるか（独立性ペアを作れるか）
-- [ ] 下位レイヤーから上位レイヤーへの `#include`、または 2 つのフロントエンドの間の `#include` がないか（[architecture.md](architecture.md)「明文化された例外」を除く）
+- [ ] 下位レイヤーから上位レイヤーへの `#include`、またはフロントエンドの間の `#include` がないか（[architecture.md](architecture.md)「明文化された例外」を除く）
 - [ ] `DeviceSession` を経由しているか。ロックを跨ぐ状態を持ち込んでいないか
 - [ ] 実機の挙動差への回避策を architecture.md「実機ドライブとの差異の記録」に記録し、コードコメントには残していないか
 

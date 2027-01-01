@@ -1,4 +1,4 @@
-#include "blurayfs/dump/json_reporter.hpp"
+#include "rurifs/dump/json_reporter.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -9,17 +9,17 @@
 #include <string_view>
 #include <vector>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/dump/json_writer.hpp"
-#include "blurayfs/dump/reporter.hpp"
-#include "blurayfs/udf/descriptor.hpp"
-#include "blurayfs/udf/format_support.hpp"
-#include "blurayfs/udf/volume_probe.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/dump/json_writer.hpp"
+#include "rurifs/dump/reporter.hpp"
+#include "rurifs/udf/descriptor.hpp"
+#include "rurifs/udf/format_support.hpp"
+#include "rurifs/udf/volume_probe.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 namespace {
 
@@ -56,9 +56,8 @@ void write_extent(ObjectScope& parent, std::string_view key, const ExtentAd& ext
   entry_number(scope, "length", extent.length);
 }
 
-void write_source(ObjectScope& root, TargetKind kind, const DumpOptions& options) {
+void write_source(ObjectScope& root, const DumpOptions& options) {
   ObjectScope scope = root.object("source");
-  entry_text(scope, "kind", to_string(kind));
   entry_text(scope, "path", options.target);
 }
 
@@ -454,6 +453,23 @@ void write_xattr(ObjectScope& root, const std::optional<XattrDump>& xattr, Secti
   }
 }
 
+void write_capacity(ObjectScope& root, const std::optional<CapacityStats>& capacity,
+                    Section section) {
+  if (section != Section::kCapacity) {
+    return;
+  }
+  if (!capacity.has_value()) {
+    root.null_entry("capacity");
+    return;
+  }
+  ObjectScope scope = root.object("capacity");
+  entry_number(scope, "unrecoverable_bytes", capacity->unrecoverable_bytes);
+  entry_number(scope, "padding_bytes", capacity->padding_bytes);
+  entry_number(scope, "files", capacity->file_count);
+  entry_number(scope, "extents", capacity->extent_count);
+  entry_number(scope, "extents_max", capacity->max_extents);
+}
+
 void write_format_support(ObjectScope& root, const std::optional<FormatSupport>& support) {
   if (!support.has_value()) {
     root.null_entry("format_support");
@@ -567,7 +583,7 @@ void JsonReporter::render(const DumpResult& result, const DumpOptions& options, 
   {
     ObjectScope root = writer.object();
     entry_number(root, "schema_version", kSchemaVersion);
-    write_source(root, result.target_kind, options);
+    write_source(root, options);
     write_media(root, result.media, options.section);
     write_recorded_range(root, result.recorded_range, options.section);
     write_session(root, result.session, options.section);
@@ -579,6 +595,7 @@ void JsonReporter::render(const DumpResult& result, const DumpOptions& options, 
     write_tree(root, result.tree, options.section);
     write_unrecorded_count(root, result.files_referencing_unrecorded, options.section);
     write_xattr(root, result.xattr, options.section);
+    write_capacity(root, result.capacity, options.section);
     write_format_support(root, result.format_support);
     write_failures(root, result.failures);
     write_statistics(root, result.statistics);
@@ -588,4 +605,4 @@ void JsonReporter::render(const DumpResult& result, const DumpOptions& options, 
   out << '\n';
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

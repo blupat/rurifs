@@ -1,4 +1,4 @@
-#include "blurayfs/common/logger.hpp"
+#include "rurifs/common/logger.hpp"
 
 #include <gtest/gtest.h>
 #include <syslog.h>
@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::array kAllLevels = {LogLevel::kError, LogLevel::kWarn, LogLevel::kInfo,
@@ -242,7 +242,7 @@ TEST(SyslogSinkTest, MapsEachLevelToItsPriority) {
 
 // TU-03-16
 TEST(SyslogSinkTest, DefaultWriterReturns) {
-  SyslogSink::to_syslog(LOG_DEBUG, "blurayfs unit test");
+  SyslogSink::to_syslog(LOG_DEBUG, "rurifs unit test");
   SUCCEED();
 }
 
@@ -264,4 +264,4 @@ TEST(SyslogSinkTest, MapsUnlistedLevelToDebug) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

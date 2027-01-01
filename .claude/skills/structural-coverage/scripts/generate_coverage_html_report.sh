@@ -23,7 +23,7 @@ if [[ ! -f "${PROFDATA}" ]]; then
     echo "  ヒント: ctest --test-dir ${BUILD_DIR} を実行してから再度呼び出してください" >&2
     exit 1
   fi
-  llvm-profdata-20 merge -o "${PROFDATA}" "${PROFRAW_DIR}"/*.profraw
+  llvm-profdata merge -o "${PROFDATA}" "${PROFRAW_DIR}"/*.profraw
 fi
 
 mapfile -t UNIT_BINS < <(find "${BUILD_DIR}/tests/unit" -maxdepth 1 -type f -executable -name '*_test' | sort)
@@ -39,7 +39,7 @@ for bin in "${UNIT_BINS[@]:1}"; do
   OBJECT_ARGS+=("-object=${bin}")
 done
 
-llvm-cov-20 show "${FIRST_BIN}" "${OBJECT_ARGS[@]}" \
+llvm-cov show "${FIRST_BIN}" "${OBJECT_ARGS[@]}" \
   -instr-profile="${PROFDATA}" \
   --format=html \
   --show-mcdc \
@@ -72,7 +72,7 @@ if [[ ${#COVERAGE_SOURCE_FILES[@]} -eq 1 ]]; then
   SINGLE_FILE_FALLBACK=("${COVERAGE_SOURCE_FILES[0]}")
 fi
 
-llvm-cov-20 show "${FIRST_BIN}" "${OBJECT_ARGS[@]}" \
+llvm-cov show "${FIRST_BIN}" "${OBJECT_ARGS[@]}" \
   -instr-profile="${PROFDATA}" \
   --show-branches=count \
   --show-mcdc \

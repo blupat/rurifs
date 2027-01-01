@@ -1,13 +1,14 @@
 # 機能設計書: UDF レイヤー
 
 本書は [functional-design.md](../functional-design.md) のサブドキュメントであり、
-UDF レイヤーのクラス図と、ボリューム構造（VRS から Partition Map と LVID まで）を読む部品の
-クラス詳細（責務・インターフェース・依存関係・設計上の要点）を定める。
+UDF レイヤーのクラス図と、ボリューム構造（VRS から Partition Map と LVID まで）を読む部品、
+論理フォーマットの部品のクラス詳細（責務・インターフェース・依存関係・設計上の要点）を定める。
 
 親文書との境界は次のとおり:
 
-- **本書に書く**: UDF レイヤーのクラス図と、ボリューム構造を読む部品の設計。
-  descriptor・文字列のバイト列を値へ解釈する部品は
+- **本書に書く**: UDF レイヤーのクラス図と、ボリューム構造を読む部品、論理フォーマットの部品の設計。
+  ディスク上の配置と記録の手順は [functional-design-disc-layout.md](functional-design-disc-layout.md) に書く。
+  descriptor・文字列のバイト列を値へ解釈する部品と、値からバイト列へ書き出す部品は
   [functional-design-udf-descriptor.md](functional-design-udf-descriptor.md)、
   ファイル構造を読みツリーを組み立てる部品は
   [functional-design-udf-tree.md](functional-design-udf-tree.md) に書く
@@ -57,6 +58,10 @@ classDiagram
         +wire(partitions: PartitionMapper&, failures: ParseFailureLog&) TreeBuildWiring
     }
 
+    class DescriptorWriter
+    class LogicalFormatter {
+        +format(session: DeviceSession&, media: MediaType, identity: FormatIdentity) Result~void~
+    }
     class DescriptorFactory {
         +parse(raw: span~const byte~, expected_lba: Lba) Result~DescriptorPtr~
         -verify_tag(raw: span~const byte~, expected_lba: Lba) Result~DescriptorTag~
@@ -77,23 +82,26 @@ classDiagram
     }
 
     class FileIdentifierDescriptor {
-        +string name
+        +uint16 file_version_number
+        +uint8 file_characteristics
         +LogicalBlockAddress icb
-        +bool hidden
-        +bool deleted
+        +uint32 icb_unique_id
+        +string file_identifier
+        +is_deleted() bool
+        +is_directory() bool
+        +is_parent() bool
         +tag_identifier() TagId
         +accept(v: DescriptorVisitor&) void
     }
 
     class UnknownDescriptor {
-        +uint16 raw_identifier
         +tag_identifier() TagId
         +accept(v: DescriptorVisitor&) void
     }
 
     class ByteReader {
-        -span~const byte~ buf_
-        -size_t pos_
+        -span~const byte~ data_
+        -size_t position_
         +u8() Result~uint8~
         +le16() Result~uint16~
         +le32() Result~uint32~
@@ -106,13 +114,19 @@ classDiagram
 
     class PartitionMapper {
         -vector~PartitionEntry~ partitions_
-        -unique_ptr~MetadataPartition~ metadata_
+        -optional~MetadataPartition~ metadata_partition_
         +to_physical(addr: LogicalBlockAddress) Result~Lba~
+        +physical_extents(addr: LogicalBlockAddress, count: uint64) Result~vector~
         +entries() span~PartitionEntry~
         +metadata_extents() vector~PhysicalExtent~
         +metadata_base_partition() optional~PartitionRef~
         +metadata_read_only_partition() optional~PartitionRef~
+        +is_using_mirror() bool
+        +set_reference_filter(filter: ReferenceFilter*) void
+        +mark_referenced(first: LogicalBlockAddress, count: uint32) void
         -metadata_payload() MetadataPartitionMapPayload*
+        -bool is_using_mirror_
+        -ReferenceFilter* filter_
     }
 
     class MetadataPartition {
@@ -125,11 +139,120 @@ classDiagram
         -MetadataPrefetcher& prefetcher_
         -PartitionMapper& partitions_
         -AllocationDescriptorReader& reader_
-        -ExtendedAttributeReader& xattr_reader_
+        -ExtendedAttributeReader xattr_reader_
+        -FreeSpaceReader free_space_reader_
         -Logger& logger_
         +build(layout: VolumeLayout, failures: ParseFailureLog&) Result~MetadataTree~
         +read_file_set(layout: VolumeLayout) Result~FileSetInfo~
         +read_tree_start(layout: VolumeLayout) Result~FileSetInfo~
+        +read_free_space(failures: ParseFailureLog&) optional~FreeSpace~
+    }
+
+    class FreeSpaceReader {
+        -MetadataPrefetcher& prefetcher_
+        -PartitionMapper& partitions_
+        -AllocationDescriptorReader& reader_
+        +read(failures: ParseFailureLog&) optional~FreeSpace~
+    }
+
+    class MetadataReads {
+        -DeviceSession& session_
+        -unordered_map~Lba, vector~byte~~ held_
+        +prepare(lbas: vector~Lba~) void
+        +take(lba: Lba) Result~vector~byte~~
+    }
+
+    class MetadataCommitter {
+        -CommitTargets targets_
+        -FreeSpace free_space_
+        -Logger& logger_
+        -atomic~bool~ is_stopped_
+        -bool failed_to_load_
+        -DataWriteMode data_write_mode_
+        -int16 utc_offset_minutes_
+        -optional~TrackSpace~ tracks_
+        -vector~FreeSpaceSpan~ pending_
+        -bool is_track_stale_
+        -bool has_unconfirmed_data_
+        -bool has_lost_data_
+        -atomic~uint64~ free_blocks_
+        -CandidateSet candidates_
+        -RecordedBitmap recorded_physical_
+        -RecordedBitmap recorded_metadata_
+        -BlockCandidates unwritten_release_
+        -set~uint32~ unreadable_gaps_
+        -uint64 filled_ecc_blocks_
+        +placement_space(fills_gaps: bool, spare_ecc_blocks: uint64) PlacementSpace
+        +rewrites_whole_lists() bool
+        +reclaim(unreferenced: BlockCandidates) void
+        +write_recovery(session: DeviceSession&) Result~void~
+        +commit(session: DeviceSession&, request: CommitRequest) Result~void~
+        +close_integrity(session: DeviceSession&) Result~void~
+        +ecc_block_of(metadata_block: uint32) optional~uint64~
+        +is_write_once() bool
+        +allocate_data(ecc_blocks: uint32) Result~vector~DataRun~~
+        +allocate_data(session: DeviceSession&, ecc_blocks: uint32) Result~vector~DataRun~~
+        +write_data(session: DeviceSession&, runs: span~DataRun~, image: span~byte~) Result~void~
+        +synchronize_data(session: DeviceSession&) bool
+        +rewrite_data(session: DeviceSession&, run: DataRun, image: span~byte~) Result~void~
+        +abandon_data(session: DeviceSession&) void
+        +avoid_data(runs: span~DataRun~) void
+        +is_avoided(run: DataRun) bool
+        +discard_data(runs: span~DataRun~) void
+        +has_stopped() bool
+        +failed_to_load() bool
+        +data_area() DataArea
+        +physical_reference() PartitionRef
+        +free_space() FreeSpace
+        +free_blocks() uint64
+        +fills_gaps() bool
+        +filled_ecc_blocks() uint64
+    }
+
+    class FreeSpaceMap {
+        +free_ecc_blocks() uint64
+        +free_blocks() uint64
+        +block_count() uint32
+        +allocate(ecc_blocks: uint32, alignment_blocks: uint32, window: AllocationWindow) optional~uint32~
+        +allocate_scattered(ecc_blocks: uint32, window: AllocationWindow, runs: vector~DataRun~&) uint32
+        +append_span(span: FreeSpaceSpan) void
+        +lba_of(block: uint32) optional~Lba~
+        +to_bitmap() vector~byte~
+        +spans() span~FreeSpaceSpan~
+        +release(first_block: uint32, block_count: uint32) void
+        +mark_used(first_block: uint32, block_count: uint32) void
+        +avoid(first_block: uint32, block_count: uint32) void
+        +is_avoided(first_block: uint32, block_count: uint32) bool
+        +gap_usage() GapUsage
+        +has_many_gaps() bool
+        +half_free_ecc_blocks() vector~PartialEccBlock~
+    }
+
+    class BlockPlacer {
+        -map~uint64, size_t~ batches_
+        -vector~Candidate~ rewritten_
+        -shared_ptr~PlacementSpace~ space_
+        -vector~Candidate~ open_gaps_
+        -set~uint64~ used_gaps_
+        +take(blocks: uint32, owners: span~uint64~) optional~PlacedSpot~
+        +reject(ecc: uint64) void
+        +gap_writes() size_t
+        +is_rewritten(ecc: uint64) bool
+    }
+
+    class FreshRanges {
+        -vector~uint64~ lengths_
+        -uint64 extendable_ecc_blocks_
+        +source_for(ecc_blocks: uint64) FreshSource
+        +count_for(ecc_blocks: uint64) size_t
+        +longest_first() vector~size_t~
+    }
+
+    class TrackSpace {
+        +load(session: DeviceSession&, metadata_lba: Lba)$ Result~TrackSpace~
+        +allocate(session: DeviceSession&, role: TrackRole, ecc_blocks: uint32) Result~TrackRun~
+        +refresh(session: DeviceSession&) Result~void~
+        +free_blocks() uint64
     }
 
     class ExtendedAttributeReader {
@@ -156,9 +279,10 @@ classDiagram
     Descriptor <|.. FileIdentifierDescriptor
     Descriptor <|.. UnknownDescriptor
     DescriptorFactory ..> Descriptor
-    DescriptorFactory --> ByteReader
-    VolumeProbe --> DescriptorFactory
-    VolumeProbe --> PartitionMapper
+    DescriptorWriter ..> Descriptor
+    LogicalFormatter ..> DescriptorWriter
+    DescriptorFactory ..> ByteReader
+    VolumeProbe ..> DescriptorFactory
     VolumeProbe ..> VolumeAcceptance
     VolumeAcceptance <|.. TreeStartAcceptance
     TreeStartAcceptance ..> DirectoryTreeBuilder
@@ -166,13 +290,28 @@ classDiagram
     TreeBuildPipeline *-- DirectoryTreeBuilder
     TreeBuildPipeline *-- AllocationDescriptorReader
     PartitionMapper *-- MetadataPartition
-    DirectoryTreeBuilder --> DescriptorFactory
+    DirectoryTreeBuilder ..> DescriptorFactory
     DirectoryTreeBuilder --> PartitionMapper
     DirectoryTreeBuilder --> AllocationDescriptorReader
-    DirectoryTreeBuilder --> ExtendedAttributeReader
+    DirectoryTreeBuilder *-- ExtendedAttributeReader
     AllocationDescriptorReader --> PartitionMapper
     ExtendedAttributeReader --> PartitionMapper
     ExtendedAttributeReader --> AllocationDescriptorReader
+    DirectoryTreeBuilder *-- FreeSpaceReader
+    FreeSpaceReader --> PartitionMapper
+    FreeSpaceReader --> AllocationDescriptorReader
+    FreeSpaceReader ..> FreeSpaceMap
+    MetadataCommitter *-- TrackSpace
+    MetadataCommitter ..> BlockPlacer
+    MetadataCommitter ..> FreshRanges
+    MetadataCommitter ..> MetadataReads
+    MetadataReads --> DeviceSession
+    MetadataCommitter *-- CandidateSet
+    MetadataCommitter *-- RecordedBitmap
+    CandidateSet *-- BlockSet
+    ReferenceFilter *-- CandidateSet
+    PartitionMapper --> ReferenceFilter
+    TrackSpace ..> DeviceSession
 ```
 
 > `Descriptor` の具象クラスは Tag Identifier ごとに 20 種類存在する
@@ -199,14 +338,14 @@ class VolumeProbe {
   // media は identify_media() が確定させたもの。セッションの区切りを持たない媒体では
   // 総ブロック数を AVDP の候補 (N-256 / N) の算出に使う。READ CAPACITY をここで発行し直さない。
   // recorded は refresh() 済みの記録済み範囲 (セッションの一覧を含む)。
-  // session_number は読むセッションの番号 (blurayfs-dump の --session)
+  // session_number は読むセッションの番号 (rurifs-dump の --session)
   [[nodiscard]] Result<VolumeLayout> probe(const MediaInfo& media,
                                            const RecordedRangeMap& recorded,
                                            std::uint16_t session_number,
                                            ParseFailureLog& failures);
 
   // セッションを指定せずに選ぶ。最後以外の候補は acceptance が受け入れたときだけ使う
-  // (マウントと、--session を指定しない blurayfs-dump)
+  // (マウントと、--session を指定しない rurifs-dump)
   [[nodiscard]] Result<VolumeLayout> probe(const MediaInfo& media,
                                            const RecordedRangeMap& recorded,
                                            ParseFailureLog& failures,
@@ -301,9 +440,9 @@ class VolumeProbe {
 | メソッド | アクセス | 引数の意味 | 戻り値の意味 | 失敗時 |
 |---|---|---|---|---|
 | `VolumeProbe`(コンストラクタ) | `public` | `lock`/`logger`: 走査を通じて使い回す協力者 | - | - |
-| `probe` | `public` | `media`: 識別済みの媒体情報（`total_blocks`はセッションの区切りを持たない媒体で AVDP の候補の算出に使う）。`recorded`: `refresh()`済みの記録済み範囲。`session_number`: 読むセッションの番号（`blurayfs-dump` の `--session`）。`failures`: 解析に失敗した descriptor の記録先 | 確定した`VolumeLayout`。セッションの一覧から読んだときは`session`にそのセッションが入る | `is_unsupported_media(media.type)`なら READ を発行せず`unsupported_media()`の`kUnsupportedFormat`、`media.status`が`kEmpty`なら READ を発行せず`kUnsupportedFormat`（対応外の媒体の判定が先）。`session_number`がセッションの一覧に無ければ（一覧を持たない媒体では 1 以外なら）READ を発行せず`kNotFound`。そのセッションのボリュームの VRS/AVDP/descriptor 列/Partition Map のいずれかが致命的に読めなければその`Error` |
+| `probe` | `public` | `media`: 識別済みの媒体情報（`total_blocks`はセッションの区切りを持たない媒体で AVDP の候補の算出に使う）。`recorded`: `refresh()`済みの記録済み範囲。`session_number`: 読むセッションの番号（`rurifs-dump` の `--session`）。`failures`: 解析に失敗した descriptor の記録先 | 確定した`VolumeLayout`。セッションの一覧から読んだときは`session`にそのセッションが入る | `is_unsupported_media(media.type)`なら READ を発行せず`unsupported_media()`の`kUnsupportedFormat`、`media.status`が`kEmpty`なら READ を発行せず`kUnsupportedFormat`（対応外の媒体の判定が先）。`session_number`がセッションの一覧に無ければ（一覧を持たない媒体では 1 以外なら）READ を発行せず`kNotFound`。そのセッションのボリュームの VRS/AVDP/descriptor 列/Partition Map のいずれかが致命的に読めなければその`Error` |
 | `probe`（`acceptance`付き） | `public` | `media`/`recorded`/`failures`: 上と同じ。`acceptance`: 最後以外の候補で探索に成功したボリュームを使ってよいかの判定 | `acceptance`が受け入れた候補か、最後の候補の`VolumeLayout`。「設計上の要点」の規則で候補を並べる | `is_unsupported_media(media.type)`なら READ を発行せず`unsupported_media()`の`kUnsupportedFormat`、`media.status`が`kEmpty`なら READ を発行せず`kUnsupportedFormat`（対応外の媒体の判定が先）。最後の候補のボリュームの探索に失敗すればその`Error`。`acceptance`が拒んだ候補と探索に失敗した最後以外の候補は`skip_session()`で記録して次へ進む |
-| `last_attempt` | `public` | なし | 直前の`probe`が最後に試したボリュームの、読めた段階までの`VolumeLayout`（`attempt_`）。`probe`が失敗しても読めた分を持ち、どの段階を読めたかは`stages`が示す。`blurayfs-dump`が失敗したボリュームを出すのに使う。マウントは使わない | 失敗しない |
+| `last_attempt` | `public` | なし | 直前の`probe`が最後に試したボリュームの、読めた段階までの`VolumeLayout`（`attempt_`）。`probe`が失敗しても読めた分を持ち、どの段階を読めたかは`stages`が示す。`rurifs-dump`が失敗したボリュームを出すのに使う。マウントは使わない | 失敗しない |
 | `session_area` | `private static` | `extent`: 読むセッション | `extent`の開始位置を基準、終わりを`limit`とし、クローズドでなければ`open`にした`VolumeArea` | 失敗しない |
 | `probe_in_session` | `private` | `probe_area`から`session`を除いたもの | `probe_area`の結果。`DeviceSession`を開いて`probe_area`を呼び、戻ったら閉じる | `probe_area`と同じ |
 | `skip_session` | `private` | `extent`: 飛ばすセッション。`error`: 飛ばす理由。`failures`: 記録先 | なし（`void`）。`failures`へ`"VolumeLayout"`・`kSkipped`・`detail`が`session <番号>: `で始まる記録を積み、WARNING を出す。LBA は`error.lba`、無ければセッションの開始位置 | 失敗しない |
@@ -317,7 +456,7 @@ class VolumeProbe {
 | `scan_descriptor_sequence` | `private` | `session`: デバイスセッション。`anchor`: 対象の AVDP（Main / Reserve を含む）。`contents`: 走査結果の書き込み先。`failures`: 記録先 | なし（`Result<void>`）。Main VDS に PVD・LVD か、Main VDS の LVD の Partition Map が指す Partition Descriptor が欠けていれば、切り替えたことを`failures`へ記録して`warn_unreadable_sequence()`で WARNING を出し、Reserve VDS へフォールバックする | Main / Reserve の両方が読めなければ`Error` |
 | `scan_one_sequence` | `private` | `session`: デバイスセッション。`extent`: 走査する1つのVDS範囲。`contents`/`failures`: 記録先 | なし（`void`） | 個々の descriptor の失敗は`failures`へ記録し、`warn_unreadable_sequence()`で WARNING を出して走査を続ける。ブロックを読めなければ記録と WARNING の後に走査を打ち切る |
 | `store_descriptor` | `private static` | `descriptor`: 解析済みの1 descriptor（所有権を受け取る）。`lba`: その位置。`contents`/`failures`: 記録先 | なし（`void`）。`contents`へ種別ごとに振り分けて格納する | 失敗しない |
-| `interpret_partition_maps` | `private static` | `contents`: 走査済みのVDS内容。`layout`: 書き込み先 | なし（`Result<void>`）。Partition Map を解釈し`layout.partitions`を確定する。Virtual Partition Map・Sparable Partition Map も種別を付けて記録する（非対応の判定は`classify_format()`が行う）。Metadata Partition Map の`metadata_payload`の`read_only_partition`には`find_read_only_partition`の結果を入れる | Partition Map が指す Partition Descriptor が無ければ`kUnsupportedFormat` |
+| `interpret_partition_maps` | `private static` | `contents`: 走査済みのVDS内容。`layout`: 書き込み先 | なし（`Result<void>`）。Partition Map を解釈し`layout.partitions`を確定する。Virtual Partition Map・Sparable Partition Map も種別を付けて記録する（非対応の判定は`classify_format()`が行う）。Metadata Partition Map の`metadata_payload`の`read_only_partition`には`find_read_only_partition`の結果を入れる。各`PartitionEntry`には、Partition Map が指す Partition Descriptor の Access Type と、Partition Header の Unallocated Space Table・Bitmap があるか（`has_extent`）と Unallocated Space Bitmap の位置を写す | Partition Map が指す Partition Descriptor が無ければ`kUnsupportedFormat` |
 | `find_partition` | `private static` | `contents`: 走査済みのVDS内容。`partition_number`: 探したい Partition Number | 対応する`PartitionDescriptor`へのポインタ | 見つからなければ`nullptr` |
 | `has_every_partition` | `private static` | `contents`: 走査済みのVDS内容。`logical_volume`: Partition Map の出どころ | LVD の全 Partition Map に対応する Partition Descriptor が`contents`にあれば真 | 失敗しない |
 | `read_integrity` | `private` | `session`: デバイスセッション。`logical_volume`: Integrity Sequence Extentの出どころ。`layout`: 書き込み先。`failures`: 記録先 | なし（`void`）。読めたLVIDを`layout.integrity`へ積む | 読めなければ`layout.integrity`は`std::nullopt`のまま、`failures`へ記録し、`warn_unreadable_integrity()`で WARNING を出す |
@@ -325,10 +464,10 @@ class VolumeProbe {
 | `warn_unreadable_sequence` | `private` | `detail`: 読めなかった理由 | なし（`void`）。WARNING の水準が有効なら、VDS を読めなかったことを WARNING に出す | 失敗しない |
 | `to_string(PartitionMapKind)` | `-`（非メンバ関数） | 変換したい列挙値 | 空でないASCII文字列（`physical`/`sparable`/`metadata`/`virtual`/`unsupported`） | 失敗しない |
 | `has_unknown_free_space` | `-`（非メンバ関数） | `partitions`: partition の一覧 | Metadata Partition 以外の partition に、Free Space Table の値が`kUnknownFreeSpace`のものがあれば真。`FileSystem::statfs()`と`MountLifecycle`が、ドライブから空きを得る条件と使う条件をそろえるために使う（functional-design-fs.md「FileSystem」の設計上の要点） | 失敗しない |
-| `find_read_only_partition` | `-`（非メンバ関数） | `descriptors`: VDS から読んだ Partition Descriptor。`metadata_partition_number`: Metadata Partition Map の Partition Number。`references`: Partition Number から、それを指す Partition Map の Partition Reference Number への対応 | ボリュームが read-only の partition と overwritable の partition を 1 つずつ持つ特別な構成のとき、read-only の Partition Descriptor を指す Partition Map の Partition Reference Number。特別な構成は、Partition Number の違う Partition Descriptor がちょうど 2 つあり、範囲が重ならず、記録された Access Type が 1（read-only）のものと 4（overwritable）のものが 1 つずつあり、`metadata_partition_number` が overwritable のほうを指すこと。Access Type は記録された値で判定する。読み出しの扱いで決めると、書き込まない blurayfs ではどの partition も read-only になり、この構成が成り立たないためである。同じ Partition Number の Partition Descriptor が複数あれば、先に記録されたものを使う（`first_descriptor_per_number`） | 失敗しない。特別な構成に当たらない、または read-only の Partition Descriptor を指す Partition Map が無ければ`std::nullopt` |
+| `find_read_only_partition` | `-`（非メンバ関数） | `descriptors`: VDS から読んだ Partition Descriptor。`metadata_partition_number`: Metadata Partition Map の Partition Number。`references`: Partition Number から、それを指す Partition Map の Partition Reference Number への対応 | ボリュームが read-only の partition と overwritable の partition を 1 つずつ持つ特別な構成のとき、read-only の Partition Descriptor を指す Partition Map の Partition Reference Number。特別な構成は、Partition Number の違う Partition Descriptor がちょうど 2 つあり、範囲が重ならず、記録された Access Type が 1（read-only）のものと 4（overwritable）のものが 1 つずつあり、`metadata_partition_number` が overwritable のほうを指すこと。Access Type は記録された値で判定する。読み出しの扱いで決めると、書き込まない rurifs ではどの partition も read-only になり、この構成が成り立たないためである。同じ Partition Number の Partition Descriptor が複数あれば、先に記録されたものを使う（`first_descriptor_per_number`） | 失敗しない。特別な構成に当たらない、または read-only の Partition Descriptor を指す Partition Map が無ければ`std::nullopt` |
 | `make_failure` | `-`（匿名名前空間） | `lba`: 位置。`descriptor`: descriptor 名。`code`/`action`/`detail`: 記録する内容 | Partition Reference Number 0 の位置と`path`無しの`ParseFailure` | 失敗しない |
 | `record_failure`（2 つ） | `-`（匿名名前空間） | `failures`: 記録先。`lba`/`descriptor`/`action`: `make_failure`と同じ。`code`と`detail`、または`error` | なし（`void`）。`make_failure`で作った記録を`failures`へ積む。`error`を受け取る版はその`code`と`detail`を使う | 失敗しない |
-| `read_block` | `-`（匿名名前空間） | `session`: デバイスセッション。`lba`: 読む位置 | 読んだ 1 論理ブロック | READ(10) の失敗はその`Error` |
+| `read_block` | `-`（匿名名前空間） | `session`: デバイスセッション。`lba`: 読む位置 | 読んだ 1 論理ブロック | READ(10) の失敗はその`Error`。転送量が 1 論理ブロックに満たなければ`kDeviceIo`（ゼロ初期化バッファを読んだ内容として扱わないため） |
 | `blank_medium` | `-`（匿名名前空間） | なし | `detail`が`blank medium`の`kUnsupportedFormat`の`Error` | 失敗しない |
 | `unsupported_media` | `-`（匿名名前空間） | なし | `detail`が`not a Blu-ray disc`の`kUnsupportedFormat`の`Error` | 失敗しない |
 | `session_not_found` | `-`（匿名名前空間） | `number`: 求めたセッション番号 | 番号を`detail`に持つ`kNotFound`の`Error` | 失敗しない |
@@ -340,6 +479,7 @@ class VolumeProbe {
 | `downcast<T>` | `-`（匿名名前空間） | `descriptor`: 解析済みの descriptor | `T`であれば所有権を移した`T`のポインタ | `T`でなければ`nullptr`（`descriptor`は手放さない） |
 | `is_usable` | `-`（匿名名前空間） | `primary`/`logical_volume`: VDS から得た PVD と LVD | 両方あれば`true`（その VDS からボリュームを組み立てられる） | 失敗しない |
 | `apply_volume_descriptors` | `-`（匿名名前空間） | `primary`/`logical_volume`: PVD と LVD。`layout`: 書き込み先 | なし（`void`）。ボリューム識別子・ボリュームセット識別子・Implementation Identifier（PVD）と、Domain Identifier・Logical Volume Identifier・File Set の位置（LVD）を写す | 失敗しない |
+| `has_extent` | `-`（匿名名前空間） | `extent_length`: short_ad の Extent Length の欄 | 下位 30 ビットのエクステントの長さが 0 でなければ`true` | 失敗しない |
 | `apply_free_space` | `-`（匿名名前空間） | `free_space_table`: LVID の Free Space Table。`partitions`: 書き込み先 | なし（`void`）。先頭から順に`free_blocks`へ写す。数が合わなければ短い方の数だけ写す | 失敗しない |
 | `make_metadata_payload` | `-`（匿名名前空間） | `map`: Metadata Partition Map の記録。`underlying_reference`: 下敷きの Physical Partition の Partition Reference Number | Metadata File・Mirror File の位置（Bitmap File は「省略」の値でなければ）を下敷きの Partition Reference Number 付きで持ち、Allocation Unit Size・Alignment Unit Size・Duplicate Flag を写した`MetadataPartitionMapPayload` | 失敗しない |
 | `first_descriptor_per_number` | `-`（匿名名前空間） | `descriptors`: VDS から読んだ Partition Descriptor | Partition Number ごとに、先に記録された Partition Descriptor を記録順に並べた列 | 失敗しない |
@@ -354,13 +494,13 @@ class VolumeProbe {
 | `logger_` | `private` | コンストラクタで受け取る。ログの出力先。どの出来事をどの水準で出すかはメソッド一覧の各行が定める |
 | `attempt_` | `private` | 最後に試したボリュームの、読めた段階まで（`last_attempt`が返す）。`probe`の初めに既定値に戻す |
 
-**依存関係**: `DeviceIoLock` / `DescriptorFactory` / `PartitionMapper` / `RecordedRangeMap` / `VolumeAcceptance` / `Logger`
+**依存関係**: `DeviceIoLock` / `DescriptorFactory` / `RecordedRangeMap` / `VolumeAcceptance` / `Logger`
 
 `MetadataPartitionMapPayload`はMetadata Partition Map（partition mapping の1種）の中身を表す値型で、
 `PartitionEntry::kind == kMetadata`のときだけ`PartitionEntry::metadata_payload`が値を持つ。
 Metadata File・Metadata Mirror File・Metadata Bitmap FileそれぞれのICB位置と、
 割り付け単位・整列単位のブロック数、Mirror File がデータを複製しているか共有しているか
-（`duplicate_metadata_flag`。`blurayfs-dump` の表示に使う）を持つ。ICB位置は、Metadata Partition Mapが写す先の
+（`duplicate_metadata_flag`。`rurifs-dump` の表示に使う）を持つ。ICB位置は、Metadata Partition Mapが写す先の
 partition（`kPhysical`）を参照する`LogicalBlockAddress`として表す。
 ボリュームが特別な構成（`find_read_only_partition`）に当たるときは、Metadata Partition の中のファイルが中身を置いてよい
 read-only の partition の Partition Reference Number（`read_only_partition`）も持つ。
@@ -384,7 +524,7 @@ read-only の partition の Partition Reference Number（`read_only_partition`�
 - **UDF Bridge (F-03)**: BD-ROM では VRS に `CD001` (ISO9660) が併記される。
   `CD001` で走査を止めず、`NSR02` / `NSR03` を探し続ける。ISO9660 の内容は一切解釈しない
   (パーサーを実装しない)
-- blurayfs が意味を与える識別子は `NSR02` / `NSR03` / `TEA01` だけである。それ以外の識別子
+- rurifs が意味を与える識別子は `NSR02` / `NSR03` / `TEA01` だけである。それ以外の識別子
   （`BEA01`・`CD001`・`BOOT2`、どの規格も割り当てていない値を含む）のセクタは、`volume_recognition` に記録して
   INFO レベルでログに残し (F-12)、読み飛ばして走査を続ける。VRS の並びが想定と違うディスクでも、
   後ろの `NSR02` / `NSR03` を見つけるためである。識別子の表示できないバイトは、無名名前空間の`recognition_identifier_of()`が
@@ -398,7 +538,7 @@ read-only の partition の Partition Reference Number（`read_only_partition`�
 - **SRM-POW の BD-R では読むセッションを選ぶ** (F-02)。規格は最後のセッションの UDF 構造だけを有効とするが、
   開いたままの最後のセッションは記録の途中でありうる。そのため、クローズドセッションがあれば最後のクローズドセッション
   から前へ向かって、無ければ最後のセッションから前へ向かって 1 つずつ試し、最初に読めたボリュームを使う。
-  最後以外の候補は`acceptance`が受け入れたときだけ使う。マウントと`blurayfs-dump`は
+  最後以外の候補は`acceptance`が受け入れたときだけ使う。マウントと`rurifs-dump`は
   `TreeStartAcceptance`（[functional-design-udf-tree.md](functional-design-udf-tree.md)「TreeStartAcceptance」）を渡し、ツリーの起点を読めない候補も飛ばす。
   飛ばした候補は理由を`ParseFailureLog`（`kSkipped`）と WARNING に残す。古い時点のボリュームを黙って見せないためである。
   最後の候補は`acceptance`に問わずに返す。使えない理由は、呼び出し側がこの後の処理で同じ失敗として得る。
@@ -471,6 +611,9 @@ class PartitionMapper {
 
   [[nodiscard]] Result<Lba> to_physical(const LogicalBlockAddress& addr) const;
 
+  [[nodiscard]] Result<std::vector<PhysicalExtent>> physical_extents(
+      const LogicalBlockAddress& addr, std::uint64_t block_count) const;
+
   [[nodiscard]] Result<Lba> resolve_physical(const LogicalBlockAddress& addr) const;
 
   [[nodiscard]] std::span<const PartitionEntry> entries() const noexcept;
@@ -481,8 +624,17 @@ class PartitionMapper {
 
   [[nodiscard]] std::optional<PartitionRef> metadata_read_only_partition() const noexcept;
 
+  [[nodiscard]] bool is_using_mirror() const noexcept;
+
   Result<void> resolve_metadata(MetadataPrefetcher& prefetcher, AllocationDescriptorReader& reader,
                                 ParseFailureLog& failures, Logger& logger);
+
+  [[nodiscard]] Result<std::vector<MetadataPartition::PhysicalRun>> resolve_file_runs(
+      const LogicalBlockAddress& icb_addr, MetadataPrefetcher& prefetcher,
+      AllocationDescriptorReader& reader, ParseFailureLog& failures, std::string_view path) const;
+
+  void set_reference_filter(ReferenceFilter* filter) noexcept;
+  void mark_referenced(const LogicalBlockAddress& first, std::uint32_t block_count) const;
 
  private:
   [[nodiscard]] const PartitionEntry* find(PartitionRef reference_number) const noexcept;
@@ -491,6 +643,8 @@ class PartitionMapper {
 
   std::vector<PartitionEntry> partitions_;
   std::optional<MetadataPartition> metadata_partition_;
+  bool is_using_mirror_ = false;
+  ReferenceFilter* filter_ = nullptr;
 };
 ```
 
@@ -500,15 +654,20 @@ class PartitionMapper {
 |---|---|---|---|---|
 | `PartitionMapper`(コンストラクタ) | `public` | `partitions`: Logical Volume Descriptor から得た partition 一覧 | - | - |
 | `to_physical` | `public` | `addr`: 変換したい論理アドレス | 対応する物理LBA | 対応 partition が無い・`logical_block_number`が partition の大きさを超える・partition が`kVirtual`・partition が`kSparable`・partition が`kMetadata`かつ`resolve_metadata()`未呼び出しのいずれかで`Error` |
+| `physical_extents` | `public` | `addr`: 変換したい範囲の先頭の論理アドレス。`block_count`: 論理ブロック数 | 範囲の各ブロックを`to_physical()`で変換し、物理 LBA が続くブロックを 1 つにまとめた列。論理アドレスの順に並ぶ | どれか 1 ブロックでも変換できなければ、その`Error` |
 | `resolve_physical` | `public` | `addr`: 変換したい論理アドレス | 対応する物理LBA（`kPhysical`のみ）。`resolve_metadata()`専用のハンドルであり`to_physical()`へ委譲しない独立した実装（型による Metadata Partition 自己参照の禁止） | `kMetadata`/`kVirtual`/`kSparable`/`kUnsupported`の partition には常に`Error` |
 | `entries` | `public` | なし | 構築時に渡した partition 一覧 | 失敗しない |
 | `metadata_extents` | `public` | なし | 解決済みの Metadata Partition の記録済みの物理範囲（`MetadataPartition::recorded_extents()`）。Metadata Partition が無い、または`resolve_metadata()`前なら空 | 失敗しない |
 | `metadata_base_partition` | `public` | なし | Metadata Partition が参照する partition（Metadata Partition Map の Partition Number が示す partition）の Partition Reference Number。`kMetadata` の partition の`metadata_payload`にある`metadata_file_icb`の Partition Reference Numberで、`resolve_metadata()`の前後で変わらない | 失敗しない。`kMetadata` の partition が無い、または`metadata_payload`が無ければ`std::nullopt` |
 | `metadata_read_only_partition` | `public` | なし | Metadata Partition の中のファイルが中身を置いてよい read-only の partition の Partition Reference Number（`kMetadata` の partition の`metadata_payload`の`read_only_partition`） | 失敗しない。`kMetadata` の partition が無い、`metadata_payload`が無い、または特別な構成でなければ`std::nullopt` |
-| `resolve_metadata` | `public` | `prefetcher`/`reader`/`failures`: Metadata File・Mirror Fileを読むための部品（第二段階: `kMetadata`の Partition Map を解決する、F-02）。`logger`: Mirror File へ切り替えたときの WARNING の出力先 | なし（`Result<void>`）。`entries()`に`kMetadata`の partition が無ければ何もせず成功を返す。Metadata Fileの解決に失敗し、Mirror Fileを解決できれば、Mirror File側を主系として採用し、切り替えたことを`failures`へ記録して WARNING を出す（Duplicate Metadata Flag によらない） | Metadata Fileの解決に失敗し、フォールバックもできなかった場合は`Error` |
+| `resolve_metadata` | `public` | `prefetcher`/`reader`/`failures`: Metadata File・Mirror Fileを読むための部品（第二段階: `kMetadata`の Partition Map を解決する、F-02）。`logger`: Mirror File へ切り替えたときの WARNING の出力先 | なし（`Result<void>`）。`entries()`に`kMetadata`の partition が無ければ何もせず成功を返す。Metadata Fileの解決に失敗し、Mirror Fileを解決できれば、Mirror File側を主系として採用し、切り替えたことを`failures`へ 1 件記録して WARNING を出し、`is_using_mirror_`を立てる（Duplicate Metadata Flag によらない） | Metadata Fileの解決に失敗し、フォールバックもできなかった場合は`Error` |
+| `is_using_mirror` | `public` | なし | `resolve_metadata()`が Metadata File を解決できず、Mirror File の列で Metadata Partition の変換を作ったか。`FreeSpaceReader`が正とする側を決めるのと、記録できるかの判定で切り替えの記録を除くのに使う | 失敗しない |
+| `resolve_file_runs` | `public` | `icb_addr`: Physical Partition の中のファイル（Metadata Bitmap File など）の ICB の位置。`prefetcher`/`reader`/`failures`: `resolve_metadata`と同じ。`path`: 記録に載せる名前 | `resolve_partition_file_runs()`の結果（ファイルのエクステントを、ファイル内の位置と物理 LBA の組にした列） | `resolve_partition_file_runs()`の失敗 |
+| `set_reference_filter` | `public` | `filter`: 指されているブロックを知らせる先（無ければ`nullptr`） | なし（`void`） | 失敗しない |
+| `mark_referenced` | `public` | `first`: 指されている範囲の先頭。`block_count`: ブロック数 | なし（`void`）。`filter_`があれば`ReferenceFilter::mark()`へ渡す。`resolve_physical()`と、`kMetadata`の partition の`to_physical()`が、変換するブロックを知らせるのにも使う | 失敗しない |
 | `find` | `private` | `reference_number`: 探したい Partition Reference Number | 対応する`PartitionEntry`へのポインタ | 見つからなければ`nullptr` |
 | `metadata_payload` | `private` | なし | `kMetadata` の partition の`metadata_payload`へのポインタ。`metadata_base_partition`と`metadata_read_only_partition`が使う | `kMetadata` の partition か`metadata_payload`が無ければ`nullptr` |
-| `resolve_partition_file_runs` | `-`（匿名名前空間） | `icb_addr`: Metadata File（または Mirror File）の ICB の位置。`mapper`: 物理 LBA への変換。`prefetcher`/`reader`/`failures`: `resolve_metadata`と同じ。`path`: 記録に載せる名前（`$metadata_file`/`$metadata_mirror_file`） | ファイルのエクステントを、ファイル内の位置と物理 LBA の組（`PhysicalRun`）にした列 | ICB を読めない、またはエクステントの位置を物理 LBA へ写せなければその`Error` |
+| `resolve_partition_file_runs` | `-`（匿名名前空間） | `icb_addr`: Physical Partition の中のファイル（Metadata File・Mirror File・Metadata Bitmap File）の ICB の位置。`mapper`: 物理 LBA への変換。`prefetcher`/`reader`/`failures`: `resolve_metadata`と同じ。`path`: 記録に載せる名前（`$metadata_file`/`$metadata_mirror_file`/`$metadata_bitmap_file`） | ファイルのエクステントを、ファイル内の位置と物理 LBA の組（`PhysicalRun`）にした列 | ICB を読めない、またはエクステントの位置を物理 LBA へ写せなければその`Error` |
 | `read_metadata_file_icb` | `-`（匿名名前空間） | `icb_addr`/`mapper`/`prefetcher`: 同上。`storage`: 解析した descriptor の置き場所 | ICB の File Entry / Extended File Entry から組み立てた`IcbEntry`。その Allocation Descriptors は`storage`の descriptor の一部を指すため、呼び出し側は`IcbEntry`を使い終えるまで`storage`を生かしておく | 位置を物理 LBA へ写せない・読めない・その位置が記録済みでない（`kCorruptExtentList`）・File Entry / Extended File Entry でない（`kUnknownDescriptor`）のいずれかで`Error` |
 
 **フィールド一覧**:
@@ -517,6 +676,8 @@ class PartitionMapper {
 |---|---|---|
 | `partitions_` | `private` | コンストラクタで受け取った partition 一覧。`entries()`で公開する |
 | `metadata_partition_` | `private` | `resolve_metadata()`成功後にのみ値を持つ。`kMetadata` partition への変換を実際に担う`MetadataPartition` |
+| `is_using_mirror_` | `private` | `metadata_partition_`を Mirror File の列から作ったか |
+| `filter_` | `private` | 指されているブロックを知らせる先。空きに戻す候補があるマウントの読み込みの間だけ付ける |
 
 **依存関係**: `MetadataPartition` を所有する。UDF descriptor の解析には依存しない
 (エクステント列は `VolumeProbe` が解析して渡す)。`Logger`（`resolve_metadata()` の引数）
@@ -524,11 +685,19 @@ class PartitionMapper {
 **設計上の要点**:
 - **Metadata File 自身のエクステント解決は Physical Partition 経路のみを用いる**。
   Metadata Partition を経由した自己参照を型で禁じる(セキュリティ考慮事項を参照)
+- **Metadata Partition の中を指しうる 2 ブロック以上の範囲（ディレクトリの内容・Extended Attribute のエクステント）は
+  `physical_extents()`で変換する**。Metadata File が離れた領域に分かれていると、
+  Metadata Partition の中で Logical Block Number が続いていても、物理 LBA は続かないためである
+- **指されているブロックは、位置を物理 LBA へ変換するところと、Allocation Descriptor を解決したところで集める**（`mark_referenced()`）。File Entry・Allocation Extent Descriptor・Extended Attribute ICB・File Set Descriptor は前者を、ファイル・ディレクトリ・Metadata File・Metadata Bitmap File の内容は後者を必ず通るためである。
+  `filter_`は、ツリーと空き領域を読み終えたら外す。`PartitionMapper`はマウント中も要求を処理するスレッドが使うためである（functional-design-fuse.md「MountLifecycle」の`build_tree`）
 - Virtual Partition と Sparable Partition に対する `to_physical()` の実装を持たない(非サポート。A-7・A-24)
 - **Metadata File を解決できなければ、Duplicate Metadata Flag によらず Metadata Mirror File を試す** (F-02)。
   Flag が 0 のとき Mirror File の割り付けは Metadata File と同じデータブロックを指すが、File Entry とその割り付けは
   それぞれ別に記録され、Metadata File の File Entry と一緒に保守される。
   そのため Metadata File の File Entry が壊れていても、Mirror File の File Entry から同じメタデータにたどり着ける
+- **Metadata File を解決できれば、`resolve_metadata()` は Mirror File を読まない**。Metadata Partition の変換は Metadata File の列だけで作れるためである。
+  Mirror File が Metadata File と揃っているかは、`-o ro` でないマウントで空き領域を読むときに確かめる（functional-design-udf-tree.md「FreeSpaceReader」）。
+  ここで読まないのは、`-o ro` のマウントで Mirror File を読む I/O を増やさないためである
 
 ## MetadataPartition
 
@@ -548,6 +717,8 @@ class MetadataPartition {
     std::uint64_t length = 0;
     Lba physical_start = 0;
     ExtentKind kind = ExtentKind::kNotAllocated;
+
+    friend bool operator==(const PhysicalRun&, const PhysicalRun&) = default;
   };
 
   explicit MetadataPartition(std::vector<PhysicalRun> runs) noexcept;
@@ -568,6 +739,7 @@ class MetadataPartition {
 | `MetadataPartition`(コンストラクタ) | `public` | `runs`: 物理LBA解決済みの範囲列 | - | - |
 | `to_physical` | `public` | `logical_block_number`: Metadata Partition 内の Logical Block Number | 対応する物理LBA | 範囲外・未記録・打ち切り済みの場合は`Error` |
 | `recorded_extents` | `public` | なし | 記録済み（`kRecorded`）の範囲だけを、長さを論理ブロック単位へ切り上げた`PhysicalExtent`の列で返す | 失敗しない |
+| `PhysicalRun::operator==` | `public`（既定の比較） | 2 つの範囲 | 4 つのフィールドがすべて等しければ`true`。`FreeSpaceReader`が Metadata File と Mirror File の範囲列を比べるのに使う | 失敗しない |
 
 **フィールド一覧**:
 
@@ -590,7 +762,264 @@ class MetadataPartition {
 - 採る側(Metadata File / Mirror File)を区別するフィールドを持たない。
   `to_physical()`の変換結果はどちらを採ったかに依らないため
 
-## classify_format (F-04)
+## DiscLayout
+
+**説明**: 媒体の種類と総ブロック数から、ディスク上の配置を計算する。位置と値の意味は [functional-design-disc-layout.md](functional-design-disc-layout.md) が定める。I/O を行わない。
+
+**インターフェース**:
+```cpp
+struct DiscLayout {
+  MediaType media = MediaType::kUnknown;
+  std::uint64_t total_blocks = 0;
+  std::uint16_t udf_revision = 0;
+  std::uint32_t access_type = 0;
+  Lba metadata_start = 0;
+  Lba data_start = 0;
+  std::uint32_t partition_blocks = 0;
+  std::uint32_t space_bitmap_blocks = 0;
+  std::uint32_t metadata_file_block = 0;
+  std::uint32_t metadata_mirror_block = 0;
+  std::uint32_t metadata_bitmap_block = 0;
+  std::uint32_t metadata_bitmap_sbd_block = 0;
+  std::uint32_t metadata_extent_block = 0;
+  std::uint32_t metadata_extent_blocks = 0;
+  std::vector<Lba> track_splits;
+};
+
+[[nodiscard]] Result<DiscLayout> compute_disc_layout(MediaType media, std::uint64_t total_blocks);
+[[nodiscard]] std::uint32_t data_start_block_of(MediaType media, std::uint64_t total_blocks);
+```
+
+**フィールド一覧**:
+
+| フィールド | 意味 |
+|---|---|
+| `media` / `total_blocks` | 入力の媒体の種類と総ブロック数 |
+| `udf_revision` / `access_type` | UDF Revision と Access Type |
+| `metadata_start` / `data_start` | メタデータの範囲とファイルデータの範囲の先頭の LBA |
+| `partition_blocks` | Partition の長さ |
+| `space_bitmap_blocks` | Unallocated Space Bitmap の大きさ（クラスタの倍数）。BD-R は 0 |
+| `metadata_file_block` / `metadata_mirror_block` | Metadata File・Mirror の Extended File Entry の、Partition の中のブロック番号 |
+| `metadata_bitmap_block` | Metadata Bitmap File の Extended File Entry。BD-R は`kUnspecifiedMetadataBitmapLocation` |
+| `metadata_bitmap_sbd_block` | Metadata Bitmap の Space Bitmap Descriptor。BD-R は 0 |
+| `metadata_extent_block` / `metadata_extent_blocks` | Metadata File の最初の領域の位置と大きさ |
+| `track_splits` | `RESERVE TRACK`を発行する LBA の列。BD-RE は空 |
+
+**メソッド一覧**:
+
+| 関数 | アクセス | 引数の意味 | 戻り値の意味 | 失敗時 |
+|---|---|---|---|---|
+| `compute_disc_layout` | `public`（非メンバ関数） | `media`: 媒体の種類。`total_blocks`: 総ブロック数 | 配置 | BD-R / BD-RE でない、総ブロック数が 550,240 未満か 2^32 以上か 32 の倍数でなければ`kInvalidOption`。550,240 は、配置が収まり、BD-R の Track 3 と BD-RE のファイルデータの範囲が残る最小の値である |
+| `data_start_block_of` | `public`（非メンバ関数） | `compute_disc_layout`と同じ | データの範囲の先頭の、partition の中のブロック番号（`data_start` − partition の開始位置）。`MetadataCommitter`が Metadata File をデータの範囲へ伸ばすときの探し始めに使う | 配置を計算できない大きさなら 0（partition の先頭から探す） |
+| `invalid_layout` | `-`（匿名名前空間） | `detail`: 説明 | `kInvalidOption`の`Error` | 失敗しない |
+| `round_down_to_cluster` / `round_up_to_cluster` | `-`（匿名名前空間） | `blocks`: ブロック数 | 32 の倍数へ切り下げ・切り上げた値 | 失敗しない |
+| `partition_block_of` | `-`（匿名名前空間） | `lba`: LBA | Partition の中のブロック番号 | 失敗しない |
+| `lay_out_bd_r` / `lay_out_bd_re` | `-`（匿名名前空間） | `layout`: 範囲を決めた配置 | なし（`void`）。媒体ごとの値を埋める | 失敗しない |
+
+## format_image
+
+**説明**: 配置から、論理フォーマットで記録するバイト列を組み立てる。I/O を行わない。記録する順に領域を返すので、記録の順序はここで決まる。
+
+**インターフェース**:
+```cpp
+struct FormatRegion {
+  Lba start = 0;
+  std::vector<std::byte> data;
+  bool sync_after = false;
+};
+
+struct FormatIdentity {
+  Timestamp recording_time;
+  std::uint32_t volume_set_time = 0;
+  std::array<std::byte, kFormatRandomBytes> random{};
+  JournalKey journal_key{};
+};
+
+[[nodiscard]] Result<FormatIdentity> make_format_identity(
+    const std::filesystem::path& random_source = "/dev/urandom");
+[[nodiscard]] std::vector<std::byte> make_volume_set_identifier(
+    std::uint32_t time, std::span<const std::byte, kFormatRandomBytes> random);
+[[nodiscard]] Result<std::vector<FormatRegion>> build_format_regions(
+    const DiscLayout& layout, const FormatIdentity& identity);
+
+// format_image.cpp の匿名名前空間
+class RegionWriter {
+ public:
+  void open(Lba start, std::uint64_t blocks);
+  void sync();
+  void place(Lba lba, const std::vector<std::byte>& bytes);
+  void place(Lba lba, const Result<std::vector<std::byte>>& written);
+  [[nodiscard]] std::vector<std::byte> take(const Result<std::vector<std::byte>>& written);
+  [[nodiscard]] Result<std::vector<FormatRegion>> finish();
+
+ private:
+  std::vector<FormatRegion> regions_;
+  Result<void> status_;
+};
+
+class FormatImage {
+ public:
+  FormatImage(const DiscLayout& layout, const FormatIdentity& identity) noexcept;
+  [[nodiscard]] Result<std::vector<FormatRegion>> build_bd_r();
+  [[nodiscard]] Result<std::vector<FormatRegion>> build_bd_re();
+
+ private:
+  void place_volume_recognition();
+  void place_head();
+  void place_tail();
+  void place_anchor(Lba lba);
+  void place_volume_descriptors(Lba start);
+  void place_primary(Lba lba);
+  void place_partition(Lba lba);
+  void fill_partition_header(PartitionDescriptor& partition) const;
+  void place_logical_volume(Lba lba);
+  void place_unallocated_space(Lba lba);
+  static void add_free_extent(UnallocatedSpaceDescriptor& space, Lba first, Lba end);
+  void place_implementation_use(Lba lba);
+  [[nodiscard]] std::uint32_t free_blocks_in_partition() const noexcept;
+  [[nodiscard]] std::vector<std::uint32_t> free_space_table() const;
+  [[nodiscard]] std::string logical_volume_identifier() const;
+  void place_integrity();
+  [[nodiscard]] ExtendedFileEntry system_entry(std::uint32_t block, std::uint8_t file_type,
+                                               std::uint32_t extent_block,
+                                               std::uint32_t information_bytes) const;
+  void fill_common(ExtendedFileEntry& entry, std::uint8_t file_type) const;
+  void place_metadata_file(std::uint32_t block, std::uint8_t file_type);
+  [[nodiscard]] ExtendedFileEntry metadata_entry(std::uint32_t block,
+                                                 std::uint8_t file_type) const;
+  void place_metadata_entries();
+  [[nodiscard]] std::size_t metadata_bitmap_bytes() const noexcept;
+  void place_metadata_bitmap_entry();
+  void place_metadata_bitmap();
+  void place_space_bitmap();
+  void place_file_set_and_root();
+
+  const DiscLayout& layout_;
+  const FormatIdentity& identity_;
+  RegionWriter regions_;
+};
+```
+
+**フィールド一覧**:
+
+| フィールド | 意味 |
+|---|---|
+| `FormatRegion::start` / `data` | 記録する先頭の LBA とバイト列（論理ブロックの倍数） |
+| `FormatRegion::sync_after` | 記録の後に`SYNCHRONIZE CACHE`を発行するか |
+| `FormatIdentity::recording_time` | 各 descriptor の記録日時 |
+| `FormatIdentity::volume_set_time` | ボリューム集合識別子の先頭と Logical Volume Identifier に使う 32 ビットの日時 |
+| `FormatIdentity::random` | ボリューム集合識別子の乱数 |
+| `FormatIdentity::journal_key` | ホスト側ジャーナルの識別鍵（functional-design-journal.md「識別鍵」）。Metadata File と Mirror の Extended File Entry に入れる |
+| `RegionWriter::regions_` / `status_` | 組み立てた領域と、覚えた失敗 |
+| `FormatImage::layout_` / `identity_` / `regions_` | 配置、識別の値、組み立て先 |
+
+**メソッド一覧**:
+
+| 関数 | アクセス | 引数の意味 | 戻り値の意味 | 失敗時 |
+|---|---|---|---|---|
+| `make_format_identity` | `public`（非メンバ関数） | `random_source`: 乱数を読むファイル | 現在の日時（UTC）と`random_source`の乱数（ボリューム集合識別子の分に続けて、識別鍵の 16 バイト） | 乱数を読めなければ`kDeviceIo` |
+| `make_volume_set_identifier` | `public`（非メンバ関数） | `time`: 32 ビットの日時。`random`: 乱数 | 128 バイトの dstring | 失敗しない |
+| `build_format_regions` | `public`（非メンバ関数） | `layout`: 配置。`identity`: 識別の値 | 記録する順の領域 | descriptor を書き出せなければその`Error` |
+| `append_hex` | `-`（匿名名前空間） | `text`: 積み先。`bytes`: バイト列 | なし（`void`）。16 進の小文字で積む | 失敗しない |
+| `append_time_hex` | `-`（匿名名前空間） | `text`: 積み先。`time`: 32 ビットの日時 | なし（`void`）。16 進の小文字 8 文字で積む | 失敗しない |
+| `entity_of` / `implementation_entity` / `revision_entity` / `udf_entity` | `-`（匿名名前空間） | `name`: 識別子。`revision`: UDF Revision | 識別子と、それぞれの形の Suffix を持つ`EntityId` | 失敗しない |
+| `tag_at` | `-`（匿名名前空間） | `location`: Tag Location | Serial Number 0 の`DescriptorTag` | 失敗しない |
+| `bytes_of_blocks` / `lba_of_block` | `-`（匿名名前空間） | ブロック数、Partition の中のブロック番号 | バイト数、LBA | 失敗しない |
+| `RegionWriter::open` / `sync` | `-`（匿名名前空間） | `start`/`blocks`: 新しい領域の位置と大きさ | なし（`void`）。ゼロで埋めた領域を足す。`sync`は最後の領域の`sync_after`を立てる | 失敗しない |
+| `RegionWriter::place` | `-`（匿名名前空間） | `lba`: 位置。`bytes`/`written`: 置く内容 | なし（`void`）。最後の領域へ写す | `written`の失敗を覚える |
+| `RegionWriter::take` | `-`（匿名名前空間） | `written`: 書き出しの結果 | 値。失敗なら空 | 失敗を覚える |
+| `RegionWriter::finish` | `-`（匿名名前空間） | なし | 領域の列 | 覚えた失敗 |
+| `FormatImage::build_bd_r` / `build_bd_re` | `-`（匿名名前空間） | なし | 媒体ごとの順の領域 | 覚えた失敗 |
+| `FormatImage`の`place_`で始まるメンバ関数 | `private` | `lba`/`start`/`block`: 位置 | なし（`void`）。名前の構造を書き出して領域へ置く | 失敗を覚える |
+| `FormatImage::fill_partition_header` | `private` | `partition`: 埋める先 | なし（`void`）。BD-RE なら Unallocated Space Bitmap の`short_ad`を Partition Header Descriptor に入れる | 失敗しない |
+| `FormatImage::add_free_extent` | `private static` | `space`: 積み先。`first`/`end`: 範囲 | なし（`void`） | 失敗しない |
+| `FormatImage::free_blocks_in_partition` | `private` | なし | BD-RE の Unallocated Space Bitmap の空き | 失敗しない |
+| `FormatImage::free_space_table` | `private` | なし | LVID の Free Space Table。BD-R は 2 つとも FFFFFFFFh。BD-RE は`free_blocks_in_partition()`の値と Metadata Partition の空き | 失敗しない |
+| `FormatImage::logical_volume_identifier` | `private` | なし | Logical Volume Identifier の文字列 | 失敗しない |
+| `FormatImage::system_entry` | `private` | `block`: 位置。`file_type`: File Type。`extent_block`/`information_bytes`: 指す先 | `short_ad`を 1 つ持つ`ExtendedFileEntry` | 失敗しない |
+| `FormatImage::metadata_entry` | `private` | `block`: 位置。`file_type`: Metadata File か Mirror の File Type | Metadata Partition の中身の領域を指す`system_entry()`に、識別鍵の Extended Attribute（`journal_key_space()`）を Extended Attributes 欄に入れたもの | 失敗しない |
+| `FormatImage::fill_common` | `private` | `entry`: 埋める先。`file_type`: File Type | なし（`void`）。ICB Tag、uid、gid、日時、Implementation Identifier | 失敗しない |
+| `FormatImage::metadata_bitmap_bytes` | `private` | なし | Metadata Bitmap のビットマップの大きさ | 失敗しない |
+
+**設計上の要点**:
+- 書き出しの`Result`は`RegionWriter`が受けて失敗を覚える。入力が固定で失敗しない descriptor に、到達できない分岐を作らないためである
+- `make_format_identity`を分けて日時と乱数を外から渡せるようにし、テストで値を固定する。識別鍵も同じ乱数のファイルから読む
+
+## journal_key（`journal_key.hpp`）
+
+**説明**: ホスト側ジャーナルの識別鍵（functional-design-journal.md「識別鍵」）を作り、Extended Attribute のバイト列にし、Extended Attributes Space から探し、ディスクの File Entry から読む。形式は functional-design-journal-format.md「識別鍵の Extended Attribute」が定める。
+
+**インターフェース**:
+```cpp
+// common/types.hpp（ファイルシステムレイヤーの journal_format も使うため共通基盤に置く）
+inline constexpr std::size_t kJournalKeyBytes = 16;
+using JournalKey = std::array<std::byte, kJournalKeyBytes>;
+
+// journal_key.hpp
+[[nodiscard]] Result<JournalKey> make_journal_key(FileCalls& calls);
+[[nodiscard]] std::vector<std::byte> journal_key_space(const JournalKey& key);
+[[nodiscard]] Result<std::vector<std::byte>> with_journal_key(std::span<const std::byte> space,
+                                                              const JournalKey& key);
+[[nodiscard]] Result<std::optional<JournalKey>> find_journal_key(std::span<const std::byte> space);
+struct MetadataEntries {
+  Lba partition_start = 0;             // Physical Partition の先頭
+  std::uint32_t file_block = 0;        // Metadata File の File Entry
+  std::uint32_t mirror_block = 0;      // Metadata Mirror File の File Entry
+  PartitionRef physical_reference = 0;
+  PartitionRef metadata_reference = 0;
+};
+
+[[nodiscard]] std::optional<MetadataEntries> metadata_entries_of(const VolumeLayout& layout);
+[[nodiscard]] Result<std::optional<JournalKey>> read_journal_key(DeviceSession& session,
+                                                                 const MetadataEntries& entries,
+                                                                 bool is_using_mirror);
+[[nodiscard]] std::string journal_key_name(const JournalKey& key);
+```
+
+**非メンバ関数一覧**:
+
+| 関数 | アクセス | 引数の意味 | 戻り値の意味 | 失敗時 |
+|---|---|---|---|---|
+| `make_journal_key` | `public` | `calls`: 乱数を取るシーム | `calls.get_random()`で取った 16 バイト | 16 バイトを取れなければ`kHostIo` |
+| `journal_key_space` | `public` | `key`: 識別鍵 | 識別鍵の Extended Attribute だけを持つ Extended Attributes Space（`new_xattr_spaces()`の embedded の側） | 失敗しない |
+| `with_journal_key` | `public` | `space`: 今の File Entry の Extended Attributes Space。`key`: 識別鍵 | 識別鍵の Extended Attribute を足した（あれば置き換えた）Extended Attributes Space（`with_xattr()`。File Entry に置く空間だけを使う） | `with_xattr()`の`Error` |
+| `find_journal_key` | `public` | `space`: Extended Attributes Space | 名前`journal-key`の rurifs の Implementation Use Extended Attribute の識別鍵。無ければ値なし | 空間を解けない、値が 17 バイトでない、版が 1 でなければ`kUnsupportedFormat` |
+| `metadata_entries_of` | `public` | `layout`: 受け入れたボリューム | Partition Map から求めた、Metadata File と Mirror の File Entry の位置と、partition の参照番号。LVID や Bitmap を読めなくても求まる | Metadata Partition か、それを置く Physical Partition が無ければ値なし |
+| `read_journal_key` | `public` | `session`: 読むためのセッション。`entries`: `metadata_entries_of()`の値。`is_using_mirror`: Mirror を正とするか | 正とする側の Extended File Entry を読み、Extended Attributes 欄から`find_journal_key()`で探した識別鍵 | 読めない・解けなければその`Error`。Extended File Entry でなければ`kUnsupportedFormat`（呼び出し側はジャーナルを使わない動作で続ける） |
+| `journal_key_name` | `public` | `key`: 識別鍵 | 小文字の 16 進 32 文字（ジャーナルのディレクトリの名前） | 失敗しない |
+| `kJournalKeyName` / `kJournalKeyVersion` | `-`（匿名名前空間） | - | `journal-key` と 1 | - |
+
+**依存関係**: `xattr_space`（`encode_xattr_attribute()`・`with_xattr()`・`new_xattr_spaces()`） / `ExtendedAttributeParser` / `DeviceSession` / `FileCalls` / `VolumeLayout`
+
+**設計上の要点**:
+- 識別鍵は rurifs の xattr と同じ形の Extended Attribute にする。名前で区別でき、読み書きの部品を新しく持たずに済むためである。Metadata File は利用者に見えないので、xattr として公開されない
+- 版を知らない識別鍵は`kUnsupportedFormat`にし、呼び出し側はジャーナルを使わない動作で続ける（functional-design-journal.md「識別鍵を扱えないとき」）
+
+## LogicalFormatter
+
+**説明**: 配置を計算し、組み立てたバイト列をディスクへ記録する。手順は [functional-design-disc-layout.md](functional-design-disc-layout.md)「論理フォーマットの手順」のとおりで、順序は`build_format_regions()`が返す列で決まる。媒体で分岐しない。
+
+**インターフェース**:
+```cpp
+class LogicalFormatter {
+ public:
+  [[nodiscard]] static Result<void> format(DeviceSession& session, MediaType media,
+                                           const FormatIdentity& identity);
+};
+```
+
+**メソッド一覧**:
+
+| メソッド | アクセス | 引数の意味 | 戻り値の意味 | 失敗時 |
+|---|---|---|---|---|
+| `format` | `public static` | `session`: デバイスセッション。`media`: 媒体の種類。`identity`: 識別の値 | なし（`Result<void>`）。READ CAPACITY、配置の計算、組み立て、転送の単位の決定の後に記録を始める | 最初の失敗で止めて返す。計算と組み立ての失敗、1 クラスタを転送できないドライブ（`kUnsupportedDevice`）では何も記録しない |
+| `write_region` | `-`（匿名名前空間） | `session`: デバイスセッション。`region`: 領域。`chunk_bytes`: 転送の単位（クラスタの倍数） | なし（`Result<void>`）。`chunk_bytes`ごとに`write12()`、`sync_after`なら`synchronize_cache()` | コマンドの失敗。前に書いた領域が失われたと分かったときの`synchronize_cache()`の失敗も含む（書き直さず、論理フォーマットの失敗にする） |
+
+**フィールド一覧**: なし
+
+**依存関係**: `DeviceSession` / `compute_disc_layout` / `build_format_regions` / `TransferUnit`
+
+## classify_format (F-04) / classify_write_support
 
 **説明**: 走査そのものは変えず、走査を終えた`VolumeLayout`と識別済みの
 `MediaInfo`だけを見て「読めない理由」を1つに決める。理由が決まれば、上位は
@@ -629,7 +1058,7 @@ enum class FormatSupport : std::uint8_t {
 
 **設計上の要点**:
 - **判定はエラーではなく値である**。媒体が壊れているのではなく対応範囲の外にあるだけなので
-  `Result` には載せない。判定を使うのは呼び出し側（`blurayfs-dump` は `format_support` に出し、
+  `Result` には載せない。判定を使うのは呼び出し側（`rurifs-dump` は `format_support` に出し、
   マウント処理は理由を `kUnsupportedFormat` の `detail` にしてマウントを失敗させる）であり、
   同じ判定を 2 か所で書かないためにここへ集約する
 - **判定は列挙の宣言順に上から行い、最初に該当したものを返す**。対応外の媒体とブランクを先に見るのは、
@@ -639,6 +1068,75 @@ enum class FormatSupport : std::uint8_t {
 - `kSparablePartition` は Sparable Partition Map (A-24) を含む媒体である。BD は規格上これを記録しないため、
   検出したときは対応範囲外として `kVirtualPartition` と同じくマウントを失敗させる
 - **走査そのものは変えない**。`VolumeProbe::probe()` が失敗したときに判定するかどうかは呼び出し側が決める
-  （`blurayfs-dump` は [functional-design-dump.md](functional-design-dump.md) の `classify_partial()`）。
+  （`rurifs-dump` は [functional-design-dump.md](functional-design-dump.md) の `classify_partial()`）。
   本当の理由は `ParseFailureLog` の記録に残る (F-11)。マウント処理は `classify_format()` を呼ばず、
   `probe()` の `Error` をそのまま返す
+
+**`classify_write_support`**: `-o ro` でないマウントで、`classify_format()` が `kSupported` を返したボリュームに
+rurifs が記録できるかを、1 つの理由に決める。`classify_format()` と同じく I/O もログ出力も行わない。
+マウント処理がこの値で、読み書きできるマウントにするかを決める（[functional-design-fuse.md](functional-design-fuse.md)「MountLifecycle」の「読み書きできるマウント」）。
+
+```cpp
+enum class WriteSupport : std::uint8_t {
+    kWritable,                  // 記録できる
+    kFinalizedDisc,             // Finalize された BD-R
+    kUnsupportedWriteMedium,    // BD-RE でも、POW でフォーマットした BD-R でもない
+    kDriveCannotWrite,          // ドライブが今のディスクへ書けない（BD Write Feature が Current でない）
+    kWriteProtected,            // LVD か File Set Descriptor (FSD) の Domain Flags に Hard / Soft Write-Protect
+    kIntegrityNotClosed,        // LVID が無いか、Close でなく、rurifs が Open にしたものでもない
+    kNewerWriteRevision,        // LVID の Minimum UDF Write Revision が、BD-RE は 2.50、BD-R は 2.60 を超える
+    kIntegrityNotUpdatable,     // LVID の Number of Partitions が partition map の数より少ないか、Implementation Use が 46 バイトより短い
+    kNotOverwritable,           // Access Type が、BD-RE は 4 (overwritable)、BD-R は 0 (pseudo-overwritable) でない partition がある
+    kNoUnallocatedSpaceBitmap,  // Physical Partition に Unallocated Space Bitmap が無いか、Unallocated Space Table がある
+    kNoMetadataBitmap,          // Metadata Partition に Metadata Bitmap File が無い
+    kUnmaintainedSpaceStructure, // BD-R に Unallocated Space Bitmap・Unallocated Space Table・Metadata Bitmap File がある
+    kDuplicatedMetadata,        // Metadata Partition Map の Duplicate Metadata Flag が立っている
+    kUniqueIdMapping,           // System Stream Directory に Unique ID Mapping Data Stream がある
+    kNamedStreams,              // Named Stream を持つファイル・ディレクトリがある
+};
+
+// ツリーを読んで分かる、記録できるかの判定の材料
+struct TreeWriteFacts {
+    bool has_unique_id_mapping = false;
+    bool has_named_streams = false;
+    bool is_using_mirror = false;  // Metadata File を読めず Mirror File へ切り替えた。classify_write_support() は見ず、check_writable() が切り替えの記録を除くのに使う
+};
+
+[[nodiscard]] bool is_left_open_by_rurifs(const LvidState& integrity) noexcept;
+[[nodiscard]] std::string_view to_string(WriteSupport support) noexcept;
+
+[[nodiscard]] WriteSupport classify_write_support(const VolumeLayout& layout, const MediaInfo& media,
+                                                  const EntityId& file_set_domain,
+                                                  const TreeWriteFacts& tree,
+                                                  const WriteFeatures& drive);
+```
+
+| 関数 | 引数の意味 | 戻り値の意味 | 失敗時 |
+|---|---|---|---|
+| `classify_write_support` | `layout`: `classify_format()`が`kSupported`を返したボリューム。`media`: 媒体情報。`file_set_domain`: FSD の Domain Identifier（`FileSetInfo::domain_id`）。`tree`: ツリーを読んで分かった材料。`drive`: ドライブに問い合わせた`WriteFeatures`（`can_write`だけを見る） | 宣言順に判定し、最初に当たった理由。どれにも当たらなければ`kWritable` | 失敗しない |
+| `to_string(WriteSupport)` | 変換したい列挙値 | 空でない ASCII 文字列。列挙にない値は`unknown` | 失敗しない |
+| `is_write_protected`（匿名名前空間） | `domain`: Domain Identifier | Identifier Suffix の 3 バイト目（Domain Flags）の bit 0（Hard Write-Protect）か bit 1（Soft Write-Protect）が立っていれば`true` | 失敗しない |
+| `is_integrity_updatable`（匿名名前空間） | `integrity`: LVID の状態。`partition_count`: partition の数 | LVID の partition の数が`partition_count`以上で、Implementation Use があれば`true` | 失敗しない |
+| `classify_write_medium`（匿名名前空間） | `media`: 媒体情報。`drive`: ドライブに問い合わせた`WriteFeatures` | 媒体とドライブの条件を宣言順（`kFinalizedDisc`・`kUnsupportedWriteMedium`・`kDriveCannotWrite`）に判定し、最初に当たった理由。どれにも当たらなければ`kWritable` | 失敗しない |
+| `classify_rewritable_partitions`（匿名名前空間） | `partitions`: partition の一覧 | BD-RE の partition の条件を宣言順（`kNotOverwritable`・`kNoUnallocatedSpaceBitmap`・`kNoMetadataBitmap`）に判定し、最初に当たった理由。どれにも当たらなければ`kWritable` | 失敗しない |
+| `classify_write_once_partitions`（匿名名前空間） | `partitions`: partition の一覧 | BD-R の partition の条件を`kNotOverwritable`・`kUnmaintainedSpaceStructure`の順に判定し、最初に当たった理由。どれにも当たらなければ`kWritable` | 失敗しない |
+| `has_space_structure`（匿名名前空間） | `entry`: partition 1 件 | Unallocated Space Bitmap・Unallocated Space Table・Metadata Bitmap File のどれかを持てば`true` | 失敗しない |
+| `has_space_bitmap_only`（匿名名前空間） | `entry`: partition 1 件 | Physical Partition でないか、Unallocated Space Bitmap を持ち Unallocated Space Table を持たなければ`true` | 失敗しない |
+| `has_duplicated_metadata`（匿名名前空間） | `entry`: partition 1 件 | Metadata Partition で、Duplicate Metadata Flag が立っていれば`true` | 失敗しない |
+| `is_left_open_by_rurifs` | `integrity`: LVID の要約 | Integrity Type が Close でなく、Implementation Identifier が rurifs のものなら`true`（`DirectoryTreeBuilder`も使う） | 失敗しない |
+| `is_rurifs`（匿名名前空間） | `id`: Entity Identifier | 識別子のバイト列が`kRurifsImplementationIdentifier`（`*rurifs`。残りはゼロ）と同じなら`true` | 失敗しない |
+| `is_integrity_usable`（匿名名前空間） | `integrity`: LVID の要約 | Integrity Type が Close か、Open で Implementation Identifier が rurifs のもの（`*rurifs`）なら`true` | 失敗しない（LVID が無ければ`false`） |
+| `has_metadata_bitmap`（匿名名前空間） | `entry`: partition 1 件 | Metadata Partition でないか、`metadata_payload`に Metadata Bitmap File の位置があれば`true` | 失敗しない |
+
+**設計上の要点**:
+- 判定の内容は媒体ごとの UDF の要件と、rurifs が更新する構造に合わせる。BD-RE の Access Type は 4 で、
+  Unallocated Space Bitmap を記録して Unallocated Space Table を記録しない（UDF 2.50 と 2.60 で同じ）。
+  Metadata Partition Map を記録するときは Metadata Bitmap File も記録して保つ。rurifs は空き領域をこの 2 つで管理する
+- Disc Status が Finalized の BD-R は記録できないとし、ほかの条件より先に見る。Finalize された BD-R では POW 機能と BD Write Feature も Current でなくなりうるので、後に見ると、
+  Finalize が理由だと分からないためである。BD-RE では見ない。フォーマットした BD-RE の Disc Status は、記録できるディスクでも Finalized である
+- BD-R の POW の Access Type は 0 で、Unallocated Space Bitmap・Unallocated Space Table・Metadata Bitmap File を記録しない。
+- Minimum UDF Write Revision の上限は、rurifs が記録する構造の版（BD-RE は UDF 2.50、BD-R は UDF 2.60）である
+  （[functional-design-disc-layout.md](functional-design-disc-layout.md)）
+- 作ったソフトでは分けない。ほかのソフトが作った BD-RE と BD-R も、上の構造を持っていれば記録できる
+- LVID が Open のディスクと、Unique ID Mapping Data Stream・Named Stream を持つディスクの扱いの理由は、
+  [functional-design-fuse.md](functional-design-fuse.md)「MountLifecycle」の「読み書きできるマウント」が持つ

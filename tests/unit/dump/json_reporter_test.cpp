@@ -1,4 +1,4 @@
-#include "blurayfs/dump/json_reporter.hpp"
+#include "rurifs/dump/json_reporter.hpp"
 
 #include <gtest/gtest.h>
 
@@ -11,11 +11,11 @@
 #include <string_view>
 #include <vector>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/types.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/types.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 [[nodiscard]] MediaInfo make_media() {
@@ -36,7 +36,7 @@ namespace {
   };
   layout.volume_identifier = "LABEL";
   layout.volume_set_identifier = {std::byte{0x4F}, std::byte{0x2A}, std::byte{0x0B}};
-  layout.implementation_id.identifier = {'*', 'b', 'l', 'u', 'r', 'a', 'y', 'f', 's'};
+  layout.implementation_id.identifier = {'*', 'r', 'u', 'r', 'i', 'f', 's'};
   layout.logical_volume_identifier = "LOGICAL";
   layout.partitions = {
       PartitionEntry{.reference_number = 0,
@@ -71,7 +71,7 @@ namespace {
                     .files_referencing_unrecorded = std::nullopt,
                     .format_support = std::nullopt,
                     .xattr = std::nullopt,
-                    .target_kind = TargetKind::kImage,
+                    .capacity = std::nullopt,
                     .failures = ParseFailureLog{8},
                     .statistics = StatisticsView{},
                     .hexdump = {},
@@ -84,7 +84,8 @@ namespace {
                      .format = Format::kJson,
                      .hexdump = std::nullopt,
                      .path = std::nullopt,
-                     .exclusive = true};
+                     .exclusive = true,
+                     .journal = std::nullopt};
 }
 
 [[nodiscard]] std::string render(const DumpResult& result, const DumpOptions& options) {
@@ -164,7 +165,7 @@ namespace {
                                    .subtype = 1,
                                    .length = 64,
                                    .space = ExtendedAttributeSpace::kEmbedded,
-                                   .identifier = "*blurayfs Linux XATTR",
+                                   .identifier = "*rurifs Linux XATTR",
                                    .payload = make_bytes("AB")},
               RawExtendedAttribute{.type = 5,
                                    .subtype = 1,
@@ -179,26 +180,14 @@ namespace {
 TEST(JsonReporterTest, WritesTheSchemaVersion) {
   const std::string json = render(make_result(), make_options(Section::kSummary));
 
-  EXPECT_TRUE(contains(json, R"("schema_version":4)"));
+  EXPECT_TRUE(contains(json, R"("schema_version":5)"));
 }
 
 // TU-20-02
-TEST(JsonReporterTest, DescribesAnImageSource) {
+TEST(JsonReporterTest, DescribesTheSourceByItsPathOnly) {
   const std::string json = render(make_result(), make_options(Section::kSummary));
 
-  EXPECT_TRUE(contains(json, R"("source":{"kind":"image","path":"disc.img"})"));
-}
-
-// TU-20-03
-TEST(JsonReporterTest, DescribesADeviceSource) {
-  DumpResult result = make_result();
-  result.target_kind = TargetKind::kDevice;
-  DumpOptions options = make_options(Section::kSummary);
-  options.target = "/dev/sr0";
-
-  const std::string json = render(result, options);
-
-  EXPECT_TRUE(contains(json, R"("source":{"kind":"device","path":"/dev/sr0"})"));
+  EXPECT_TRUE(contains(json, R"("source":{"path":"disc.img"})"));
 }
 
 // TU-20-04
@@ -233,7 +222,7 @@ TEST(JsonReporterTest, WritesTheVolumeSetIdentifierAsLowercaseHex) {
 
   EXPECT_TRUE(contains(json, R"("volume_identifier":"LABEL")"));
   EXPECT_TRUE(contains(json, R"("volume_set_identifier_hex":"4f2a0b")"));
-  EXPECT_TRUE(contains(json, R"("implementation_id":"*blurayfs")"));
+  EXPECT_TRUE(contains(json, R"("implementation_id":"*rurifs")"));
   EXPECT_TRUE(contains(json, R"("file_set_location":{"partition":0,"block":5})"));
   EXPECT_TRUE(contains(json, R"("logical_volume_integrity":{"integrity_type":1,"file_count":10)"));
 }
@@ -684,7 +673,7 @@ TEST(JsonReporterTest, WritesTheFieldsOfARawExtendedAttribute) {
 
   EXPECT_TRUE(contains(json, R"("type":2048,"subtype":1,"length":64,"space":"embedded")"));
   EXPECT_TRUE(contains(
-      json, R"("identifier":"*blurayfs Linux XATTR","payload_length":2,"payload_hex":"4142")"));
+      json, R"("identifier":"*rurifs Linux XATTR","payload_length":2,"payload_hex":"4142")"));
   EXPECT_TRUE(contains(json, R"("space":"icb")"));
 }
 
@@ -951,5 +940,43 @@ TEST(JsonReporterTest, WritesAnAnnotatedDumpThatCouldNotBeReadAsNull) {
   EXPECT_TRUE(contains(json, R"("annotated":null)"));
 }
 
+[[nodiscard]] CapacityStats make_capacity() {
+  return CapacityStats{.unrecoverable_bytes = 1048576,
+                       .padding_bytes = 262144,
+                       .file_count = 4,
+                       .extent_count = 6,
+                       .max_extents = 3};
+}
+
+// TU-20-60
+TEST(JsonReporterTest, WritesTheCapacityWithoutAPerPathBreakdown) {
+  DumpResult result = make_result();
+  result.capacity = make_capacity();
+
+  const std::string json = render(result, make_options(Section::kCapacity));
+
+  EXPECT_TRUE(contains(json, R"("capacity":{"unrecoverable_bytes":1048576,"padding_bytes":262144,)"
+                             R"("files":4,"extents":6,"extents_max":3})"));
+}
+
+// TU-20-61
+TEST(JsonReporterTest, WritesNullCapacityWhenThereIsNone) {
+  const DumpResult result = make_result();
+
+  const std::string json = render(result, make_options(Section::kCapacity));
+
+  EXPECT_TRUE(contains(json, R"("capacity":null)"));
+}
+
+// TU-20-62
+TEST(JsonReporterTest, OmitsTheCapacityFromTheSummary) {
+  DumpResult result = make_result();
+  result.capacity = make_capacity();
+
+  const std::string json = render(result, make_options(Section::kSummary));
+
+  EXPECT_FALSE(contains(json, "capacity"));
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

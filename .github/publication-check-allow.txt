@@ -1,0 +1,16 @@
+# 公開してよいと確かめたものを、検査から除外する。1 行に 1 つ書く。
+#   <検査の種類> <ファイルのパス>  そのファイルを、その種類の検査から除外する
+#   home-user <名前>              /home/<名前>/ を、すべてのファイルで許可する
+#   email <メールアドレス>         そのアドレスを、すべてのファイルとコミットで許可する。* は英数字と . _ + - の 1 文字以上に一致する
+
+# README と、るりの紹介ページに載せる画像と動画。
+binary assets/ruri/rurifs_mascot.png
+binary assets/ruri/rurifs_ruri.mp4
+binary assets/ruri/rurifs_title.png
+
+# 例として書くための名前で、実在の利用者を指さない。
+home-user u
+
+# 送信専用のメールアドレス。
+email noreply@anthropic.com
+email *@users.noreply.github.com

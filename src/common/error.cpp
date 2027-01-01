@@ -1,8 +1,8 @@
-#include "blurayfs/common/error.hpp"
+#include "rurifs/common/error.hpp"
 
 #include <string_view>
 
-namespace blurayfs {
+namespace rurifs {
 
 std::string_view to_string(ErrorCode code) noexcept {
   // default ラベルを書かない。列挙子を足したときに -Wswitch がここを指すようにする。
@@ -53,6 +53,8 @@ std::string_view to_string(ErrorCode code) noexcept {
       return "broken_symlink";
     case ErrorCode::kInvalidTimestamp:
       return "invalid_timestamp";
+    case ErrorCode::kInvalidUniqueId:
+      return "invalid_unique_id";
     case ErrorCode::kNotFound:
       return "not_found";
     case ErrorCode::kNotDirectory:
@@ -71,6 +73,24 @@ std::string_view to_string(ErrorCode code) noexcept {
       return "permission_denied";
     case ErrorCode::kReadOnly:
       return "read_only";
+    case ErrorCode::kNoSpace:
+      return "no_space";
+    case ErrorCode::kNotSupported:
+      return "not_supported";
+    case ErrorCode::kExists:
+      return "exists";
+    case ErrorCode::kNotEmpty:
+      return "not_empty";
+    case ErrorCode::kTooManyLinks:
+      return "too_many_links";
+    case ErrorCode::kTooBig:
+      return "too_big";
+    case ErrorCode::kJournalNotApplied:
+      return "journal_not_applied";
+    case ErrorCode::kDiscNotRecovered:
+      return "disc_not_recovered";
+    case ErrorCode::kHostIo:
+      return "host_io";
     case ErrorCode::kInvalidOption:
       return "invalid_option";
   }
@@ -79,4 +99,4 @@ std::string_view to_string(ErrorCode code) noexcept {
   return "unknown_error";
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

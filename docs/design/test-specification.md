@@ -4,7 +4,7 @@
 
 本書は計画のたびに全文を読む。そのため本書には、すべてのテストにかかる内容（テスト方針・番号体系・追跡性・食い違いの向き）だけを置き、それ以外は次の単位でサブドキュメントへ分ける。各サブドキュメントが扱う範囲は「サブドキュメント」の表が定める。
 
-- 「ユニットテスト」は、対象クラスのレイヤー単位（[functional-design.md](functional-design.md)のレイヤー分割と同じ単位。`blurayfs-dump`専用クラスは 1 つのレイヤーとして扱う）で分ける
+- 「ユニットテスト」は、対象クラスのレイヤー単位（[functional-design.md](functional-design.md)のレイヤー分割と同じ単位。`rurifs-dump`と`rurifs-format`と`rurifs-umount`の専用クラスは、それぞれ 1 つのレイヤーとして扱う）で分ける
 - テスト資産（仮想ディスクイメージ生成器）・統合テスト・E2E テストは、`tests/` の配置（`tests/support/`・`tests/integration/`・`tests/e2e/`）と同じ単位で分ける
 
 ## サブドキュメント
@@ -17,7 +17,9 @@
 | [test-specification-fs.md](test-specification/test-specification-fs.md) | ファイルシステムレイヤーの対象クラスのユニットテストの観点 | 同上 |
 | [test-specification-fuse.md](test-specification/test-specification-fuse.md) | FUSE レイヤーの対象クラスのユニットテストの観点 | 同上 |
 | [test-specification-udf.md](test-specification/test-specification-udf.md) | UDF レイヤーの対象クラスのユニットテストの観点 | 同上 |
-| [test-specification-dump.md](test-specification/test-specification-dump.md) | `blurayfs-dump` 専用クラスのユニットテストの観点 | 同上 |
+| [test-specification-dump.md](test-specification/test-specification-dump.md) | `rurifs-dump` 専用クラスのユニットテストの観点 | 同上 |
+| [test-specification-format.md](test-specification/test-specification-format.md) | `rurifs-format` 専用クラスのユニットテストの観点 | 同上 |
+| [test-specification-umount.md](test-specification/test-specification-umount.md) | `rurifs-umount` 専用クラスのユニットテストの観点 | 同上 |
 | [test-specification-support.md](test-specification/test-specification-support.md) | 仮想ディスクイメージ生成器（`tests/support/`）の観点 | `tests/support/` に置くテスト資産の観点はここへ |
 | [test-specification-integration.md](test-specification/test-specification-integration.md) | 統合テスト（`tests/integration/`）の観点 | `tests/integration/` のテストの観点はここへ |
 | [test-specification-e2e.md](test-specification/test-specification-e2e.md) | E2E テスト（`tests/e2e/`）の観点 | `tests/e2e/` のテストの観点はここへ |
@@ -57,7 +59,7 @@
 
 | 列 | 書くこと | 書かないこと |
 |----|---------|------------|
-| 前提条件 / 入力値 | 機能設計書で使っている言葉で表した状態・入力（例: `read_retries = 3`、常に MEDIUM ERROR を返すデバイス） | ハーネス・フィクスチャ・生成器の型名や関数名、Given ブロックの組み立て方 |
+| 前提条件 / 入力値 | 機能設計書で使っている言葉で表した状態・入力（例: `retry_limit = 3`、常に MEDIUM ERROR を返すデバイス） | ハーネス・フィクスチャ・生成器の型名や関数名、Given ブロックの組み立て方 |
 | シナリオ | 呼ぶメソッドと操作 | 呼び出しの細部（ロックの取り方など） |
 | 期待結果 | 戻り値・`ErrorCode`・観測できる状態 | アサーションの書き方 |
 
@@ -66,15 +68,17 @@
 
 ### テストの種別
 
-- **ユニットテスト**: `tests/unit/<レイヤー>/<対象>_test.cpp`。対象は `src/` と `include/` の全実装。
+- **ユニットテスト**: `tests/unit/<レイヤー>/<対象>_test.cpp`（分け方は repository-structure.md「テストファイル」）。対象は `src/` と `include/` の全実装。
   実ドライブを一切使わず、仮想ディスクイメージ生成器 (`tests/support/image/`) と
-  フェイク (`FakeSystemCalls` / `MemorySink`) のみで完結する (F-06)
+  フェイク (`FakeSystemCalls` / `MemorySink`)・スタブのみで完結する (F-06)
 - **統合テスト**: `tests/integration/`。`DumpCli::run()` を境界とし、部品を差し替えずに
-  `blurayfs-dump` の出力までを通す（M2-b で追加）
-- **E2E テスト**: `tests/e2e/`。`blurayfs` バイナリをプロセスとして起動し、マウントを伴う
-  挙動を外部から観測する（M3-c で追加）
+  `rurifs-dump` の出力までを通す（M2-b で追加）
+- **E2E テスト**: `tests/e2e/`。テスト用の実行バイナリ（テスト用でないものと同じ `main` に仮想ディスクの開き方をリンクしたもの）を
+  プロセスとして起動し、マウントを伴う挙動を外部から観測する（M3-c で追加）。テスト用でない実行バイナリは、
+  仮想ディスクイメージを開かないことだけを確かめる（TE-06）。光ディスクを開かない `rurifs-umount` にはテスト用のものが無く、
+  利用者向けの実行バイナリを起動して確かめる（TE-15）
 
-`blurayfs-dump` は FUSE を伴わない非対話 CLI であり、その解析パイプラインは
+`rurifs-dump` は FUSE を伴わない非対話 CLI であり、その解析パイプラインは
 `DumpCli::run()` を直接呼ぶユニットテストと統合テストで検証する。
 
 ---
@@ -86,20 +90,23 @@
 [development-guidelines.md](development-guidelines.md)「テストコードの書き方」が定める。
 本書には書かない。** 配置とファイル名は
 [repository-structure.md](repository-structure.md)「tests/」が定める。
-本節が定めるのは、テスト種別ごとの**対象**と、本書の行とテストコードの**追跡性**である。
+本節が定めるのは、テスト種別ごとの**対象**と、本物を呼ぶとテストを続けられない処理の**確かめ方**と、
+本書の行とテストコードの**追跡性**である。
 
 ### ユニットテスト
 
-- テスト対象: `src/**` と `include/blurayfs/**` の全実装
+- テスト対象: `src/**` と `include/rurifs/**` の全実装
 - デバイス: `ImageOpticalDevice`（メモリ上のイメージ）と `FakeSystemCalls` を使い、
   ファイルシステムにも実デバイスにも依存しない
+- 本物を呼ぶとテストを続けられない処理（プロセスを止めるなど）は、呼ぶ関数をスタブ（本物の代わりに呼ばれ、
+  渡された値を覚えて戻る関数）に差し替えて確かめる。スタブでは本物の動作を確かめられないので、本物を呼ぶテストも別に置く
 - 構造カバレッジを測る唯一の階層である。水準は
   [architecture.md](architecture.md)「構造カバレッジ」が定める
 
 ### 統合テスト
 
 M2-b で `tests/integration/` を作成した。`DumpCli::run()` を境界とし、
-部品を差し替えずに `blurayfs-dump` の出力までを一続きで確かめる。
+部品を差し替えずに `rurifs-dump` の出力までを一続きで確かめる。
 
 `VolumeProbe` と生成器を組み合わせた検証は統合テストにしない。生成器が
 `src/` に依存しない独立実装であるため、**ユニットテスト**として
@@ -107,7 +114,7 @@ M2-b で `tests/integration/` を作成した。`DumpCli::run()` を境界とし
 
 ### CLI E2E テスト
 
-M3-c で `tests/e2e/` を作成した。`blurayfs` バイナリをプロセスとして起動し、
+M3-c で `tests/e2e/` を作成した。テスト用の `rurifs` バイナリをプロセスとして起動し、
 外部から観測できる挙動を確かめる（[test-specification-e2e.md](test-specification/test-specification-e2e.md)）。
 
 ### 追跡性
@@ -136,7 +143,7 @@ M3-c で `tests/e2e/` を作成した。`blurayfs` バイナリをプロセス�
 TU-[クラス番号]-[テスト番号]
 ```
 
-クラス番号・テスト番号はともに 2 桁のゼロ埋め数値。クラスごとに番号空間が独立しているため、
+クラス番号・テスト番号はともに 2 桁のゼロ埋め数値（クラス番号の 100 以降は 3 桁）。クラスごとに番号空間が独立しているため、
 テストの追加・削除が他のクラスに影響しない。
 
 | クラス番号 | 対象クラス / 対象ファイル | 追加マイルストーン |
@@ -155,7 +162,7 @@ TU-[クラス番号]-[テスト番号]
 | TU-12 | `ScsiOpticalDevice` | M1 |
 | TU-13 | `ByteReader` | M1 |
 | TU-14 | `crc_ccitt` | M1 |
-| TU-15 | `OstaCompressedUnicode`（デコード） | M1 |
+| TU-15 | `OstaCompressedUnicode`（デコード・エンコード） | M1 |
 | TU-16 | `DescriptorFactory` / `Descriptor` 階層 | M1 |
 | TU-17 | `VolumeProbe` | M1 |
 | TU-18 | `JsonWriter` | M1 |
@@ -175,27 +182,27 @@ TU-[クラス番号]-[テスト番号]
 | TU-33 | `InodeAllocator` | M2-b |
 | TU-34 | `PartitionMapper` / `MetadataPartition` | M2-b |
 | TU-35 | `AllocationDescriptorReader` | M2-b |
-| TU-36 | `DirectoryTreeBuilder` | M2-b |
+| TU-36 | `DirectoryTreeBuilder`（`directory_tree_builder_test.cpp` と `tree_build_pipeline_test.cpp`） | M2-b |
 | TU-37 | `build_tree_view()`（`MetadataTree` → 表示用ツリー） | M2-b |
-| TU-38 | `inode_mode_of()`（`common/file_mode.hpp`） | M2-c |
+| TU-38 | `inode_mode_of()` / `udf_permissions_of()`（`common/file_mode.hpp`） | M2-c |
 | TU-39 | `ExtendedAttributeParser`（Extended Attributes Space の解析） | M2-c |
 | TU-40 | `ExtendedAttributeReader`（Extended Attributes Space の取得） | M2-c |
 | TU-41 | `XattrMapper`（xattr 名前空間へのマッピング） | M2-c |
-| TU-42 | `classify_format()` / `FormatSupport` | M2-c |
+| TU-42 | `classify_format()` / `FormatSupport` / `classify_write_support()` / `WriteSupport` | M2-c |
 | TU-43 | `AttrPolicy` | M3-a |
 | TU-44 | `SnapshotSource` / `Snapshot` | M3-a |
 | TU-45 | `BlockCache` の補助型 (`BlockRef` / `LruList`) | M3-a |
 | TU-46 | `BlockCache` | M3-a |
 | TU-47 | `FileSystem` | M3-a |
 | TU-48 | `decode_pathname()` | M3-a |
-| TU-49 | `XattrView` | M3-a |
+| TU-49 | `XattrView` / `collect_xattrs()` | M3-a |
 | TU-50 | `to_errno()`（`ErrorCode` → errno） | M3-b |
 | TU-51 | `MountOptions` | M3-b |
 | TU-52 | `MountLifecycle` | M3-b |
 | TU-53 | `parse_cap_sys_admin()` / `has_cap_sys_admin()`（`fuse_adapter.cpp` 内） | M3-b |
 | TU-54 | `FuseAdapter` | M3-b |
 | TU-55 | `describe_mount_failure()`（`mount_diagnostics.cpp` 内） | M3-b followup |
-| TU-57 | `to_time_point()` / `has_out_of_range_timezone()` / `has_out_of_range_fields()`（`icb_reader.cpp`） | M4 |
+| TU-57 | `to_time_point()` / `to_timestamp()` / `has_out_of_range_timezone()` / `has_out_of_range_fields()`（`icb_reader.cpp`） | M4 |
 | TU-58 | `ReadOrder` / `ReadOrder::Turn` | M4 |
 | TU-59 | `ReadAhead` | M4 |
 | TU-60 | `refers_to_unrecorded()` / `find_files_referencing_unrecorded()`（`unrecorded_check.cpp`） | M4 |
@@ -205,6 +212,64 @@ TU-[クラス番号]-[テスト番号]
 | TU-64 | `TreeBuildPipeline`（`tree_build_pipeline.cpp`） | M4 |
 | TU-65 | `ReadyWaiter` / `SteadyWaitClock`（`ready_waiter.cpp`） | M4 |
 | TU-66 | `MediumWatch`（`medium_watch.cpp`） | M4 |
+| TU-67 | `DriveWriteBuffer` | M5 |
+| TU-68 | `format_media_state()` / `parse_media_state()`（`media_state_file.cpp`） | M5 |
+| TU-69 | `open_image_device()` / `ImageFileWriter`（`image_file.cpp`。同じファイルの `load_image_file()` は TU-09-21〜24・173） | M5 |
+| TU-70 | `DriveFormatter` | M5 |
+| TU-71 | `DescriptorWriter` | M5 |
+| TU-72 | `compute_disc_layout()` | M5 |
+| TU-73 | `make_format_identity()` / `make_volume_set_identifier()` / `build_format_regions()` | M5 |
+| TU-74 | `LogicalFormatter` | M5 |
+| TU-75 | `FormatCli` | M5 |
+| TU-76 | `DiscFormatter` | M5 |
+| TU-77 | `FormatProgress` | M5 |
+| TU-78 | `ScsiDeviceOpener`（`device_opener.cpp`） | M6 |
+| TU-79 | `ImageDeviceOpener` / `make_device_opener()` のテスト用の定義（`virtual_disc/make_device_opener.cpp`） | M6 |
+| TU-80 | `FreeSpaceMap` / `spans_of()` / `write_once_free_space_of()` / `metadata_last_lba_of()` / `first_free_run()`（`free_space.cpp`） | M6 |
+| TU-81 | `FreeSpaceReader` | M6 |
+| TU-82 | `DirectoryTreeBuilder`（inode 番号と System Stream Directory。ほかの観点は TU-36） | M6 |
+| TU-83 | `MetadataCommitter` / `commit_targets_of()` / `write_once_targets_of()`（`metadata_committer.cpp`） | M6 |
+| TU-84 | `TreeWriter` | M6 |
+| TU-85 | `DirtyLayer` | M6 |
+| TU-86 | `Flusher` | M6 |
+| TU-87 | `flush_plan.hpp` の関数と `EccDemand` | M6 |
+| TU-88 | `FileEditor` | M6 |
+| TU-89 | `extent_edit.hpp` の関数（エクステントの列の編集） | M6 |
+| TU-90 | `ImageBuffer`（`image_buffer.cpp`） | M6 |
+| TU-91 | `NamespaceEditor` | M6 |
+| TU-92 | `choose_trigger()` / `wake_deadline()` / `choose_files()` / `choose_edits()`（`flush_selection.cpp`） / `CommitLoad` / `changed_list_blocks()`（`commit_load.cpp`） | M6 |
+| TU-93 | `TrackSpace` | M7 |
+| TU-94 | `compute_capacity()`（`capacity.cpp`。BD-R の容量の消費） | M7 |
+| TU-95 | `with_xattr()` / `new_xattr_spaces()` / `encode_xattr_attribute()` / `stamp_attribute_header()` / `attribute_icb_entry()`（`xattr_space.cpp`） | M8 |
+| TU-96 | `posix_acl.hpp` の関数 | M8 |
+| TU-97 | `XattrEditor` / `attribute_room()` | M8 |
+| TU-98 | `Crc32c` / `crc32c()` / `crc64()`（`common/checksum.cpp`） | M9 |
+| TU-99 | `PosixFileCalls`（`posix_system_calls.cpp`） | M9 |
+| TU-100 | `EncodedRecord` / `journal_format.hpp` の関数（ジャーナルのレコードの符号化と読み出し） | M9 |
+| TU-101 | `JournalStore` | M9 |
+| TU-102 | `disc_state.hpp` の関数（ディスクの照合） | M9 |
+| TU-103 | `Journal` | M9 |
+| TU-104 | `recover_journal()`（`journal_recovery.cpp`） | M9 |
+| TU-105 | `JournalReplayer` | M9 |
+| TU-106 | `journal_key.hpp` の関数（識別鍵） | M9 |
+| TU-107 | `report_journal()`（`journal_report.cpp`。`--journal=` の出力） | M9 |
+| TU-108 | `SpaceAccount` | M10 |
+| TU-109 | `select_replayed()` / `ReplacedParts`（`replay_selection.cpp`） | M10 |
+| TU-110 | `BlockSet`（`block_set.cpp`） | M10 |
+| TU-111 | `RecordedBitmap` / `CandidateSet` / `ReferenceFilter`（`reclaim_candidates.cpp`） | M10 |
+| TU-112 | `RecoveredBlocks` | M10 |
+| TU-113 | `mount_journal.hpp` の関数（残っていたジャーナルの扱い） | M10 |
+| TU-114 | `CachedWrites` | M10 |
+| TU-115 | `BlockPlacer` / `write_order()` / `FreshRanges`（`block_placer.cpp`） | M10 |
+| TU-116 | `FlushFailures` | M10 |
+| TU-117 | `MetadataReads` | M10 |
+| TU-118 | `parse_mount_table()` / `read_mount_table()` / `mount_at()`（`mount_table.cpp`） | M10 |
+| TU-119 | `PosixSocketCalls`（`posix_socket_calls.cpp`） | M10 |
+| TU-120 | `ScopedFd`（`posix_socket_calls.cpp`） | M10 |
+| TU-121 | `message_of()` / `new_mount_source()` / `unmount_endpoint_name()`（`unmount_report.cpp`） | M10 |
+| TU-122 | `UnmountEndpoint` / `open_unmount_endpoint()` / `unmount_outcome_of()` | M10 |
+| TU-123 | `UmountCli` | M10 |
+| TU-124 | `PosixUmountCalls` | M10 |
 
 > **番号 TU-27 は欠番とし、再利用しない。** `SparingTableMapper` は、Sparable Partition
 > (Sparable Partition / Sparing Table) を非サポートにした (A-24) ことに伴い削除した。
@@ -222,7 +287,7 @@ TU-[クラス番号]-[テスト番号]
 TI-[番号]
 ```
 
-番号は 2 桁のゼロ埋め数値。対象は 1 つ（`blurayfs-dump`）に限るため、
+番号は 2 桁のゼロ埋め数値。対象は 1 つ（`rurifs-dump`）に限るため、
 ユニットテストのようなクラス番号は設けない。M2-b から使用する。
 
 ### CLI E2E テスト
@@ -240,3 +305,14 @@ TE-[ファイル番号]-[テスト番号]
 | TE-02 | `startup_failure_test.cpp` |
 | TE-03 | `concurrent_read_test.cpp` |
 | TE-04 | `d1_memory_test.cpp` |
+| TE-05 | `format_command_test.cpp` |
+| TE-06 | `product_program_test.cpp` |
+| TE-07 | `write_test.cpp` |
+| TE-08 | `namespace_test.cpp` |
+| TE-09 | `packing_test.cpp` |
+| TE-10 | `concurrent_write_test.cpp` |
+| TE-11 | `xattr_acl_test.cpp` |
+| TE-12 | `journal_test.cpp`（TE-12-09〜12 は `full_disc_test.cpp`） |
+| TE-13 | `copy_command_test.cpp` |
+| TE-14 | `full_disc_test.cpp` |
+| TE-15 | `umount_command_test.cpp` |

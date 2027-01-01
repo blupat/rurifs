@@ -1,4 +1,4 @@
-#include "blurayfs/device/media_probe.hpp"
+#include "rurifs/device/media_probe.hpp"
 
 #include <gtest/gtest.h>
 
@@ -10,13 +10,13 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/optical_device.hpp"
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/device/optical_device.hpp"
+#include "rurifs/device/sense_data.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 struct Harness {
@@ -281,5 +281,203 @@ TEST(MediaProbeTest, CountingFreeBlocksFailsWhenReadTrackInformationFails) {
   EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
 }
 
+// TU-25-19
+TEST(MediaProbeTest, IdentifyingTheProfileDoesNotReadTheCapacity) {
+  // Given
+  Harness harness(make_config(kProfileBdRe, 2));
+  harness.fail_once(kOpcodeReadCapacity10);
+
+  // When
+  const MediaInfo media = identify_profile(harness.lock, harness.logger);
+
+  // Then
+  EXPECT_EQ(media.type, MediaType::kBdRe);
+  DeviceSession session = harness.lock.begin_session("capacity");
+  const Result<Capacity> capacity = session.read_capacity();
+  EXPECT_NE(capacity.error_if_failed(), nullptr);
+}
+
+ImageOpticalDevice::Config streaming_config() {
+  ImageOpticalDevice::Config config = make_config(kProfileBdRe, 2);
+  config.media.real_time_streaming = RealTimeStreaming{};
+  return config;
+}
+
+InjectionRule fail_get_configuration(std::uint32_t skip_count) {
+  return InjectionRule{
+      .opcode = kOpcodeGetConfiguration,
+      .lba = std::nullopt,
+      .skip_count = skip_count,
+      .fire_count = 1,
+      .sense = SenseData{
+          .sense_key = kSenseKeyMediumError, .asc = kAscNoAdditionalSenseInformation, .ascq = 0}};
+}
+
+// TU-25-20
+TEST(MediaProbeTest, IdentifiesAWritableStreamingDrive) {
+  // Given
+  Harness harness(streaming_config());
+  DeviceSession session = harness.lock.begin_session("write-features");
+
+  // When
+  const WriteFeatures features = identify_write_features(session, harness.logger);
+
+  // Then
+  EXPECT_TRUE(features.can_write);
+  EXPECT_TRUE(features.can_stream);
+}
+
+// TU-25-21
+TEST(MediaProbeTest, IdentifiesADriveThatCannotWrite) {
+  // Given
+  ImageOpticalDevice::Config config = make_config(kProfileBdRe, 2);
+  config.media.bd_write_feature = false;
+  Harness harness(config);
+  DeviceSession session = harness.lock.begin_session("write-features");
+
+  // When
+  const WriteFeatures features = identify_write_features(session, harness.logger);
+
+  // Then
+  EXPECT_FALSE(features.can_write);
+}
+
+// TU-25-22
+TEST(MediaProbeTest, IdentifiesADriveWithoutRealTimeStreaming) {
+  // Given
+  Harness harness(make_config(kProfileBdRe, 2));
+  DeviceSession session = harness.lock.begin_session("write-features");
+
+  // When
+  const WriteFeatures features = identify_write_features(session, harness.logger);
+
+  // Then
+  EXPECT_FALSE(features.can_stream);
+}
+
+// TU-25-23
+TEST(MediaProbeTest, TreatsAFailedBdWriteQueryAsNotWritable) {
+  // Given
+  Harness harness(streaming_config());
+  MemorySink& records = attach_sink(harness.logger);
+  harness.logger.set_level(LogLevel::kWarn);
+  harness.device.add_injection_rule(fail_get_configuration(0));
+  DeviceSession session = harness.lock.begin_session("write-features");
+
+  // When
+  const WriteFeatures features = identify_write_features(session, harness.logger);
+
+  // Then
+  EXPECT_FALSE(features.can_write);
+  ASSERT_EQ(records.records().size(), 1U);
+  EXPECT_NE(records.records()[0].find("BD Write"), std::string::npos);
+}
+
+// TU-25-24
+TEST(MediaProbeTest, TreatsAFailedStreamingQueryAsNotStreaming) {
+  // Given
+  Harness harness(streaming_config());
+  MemorySink& records = attach_sink(harness.logger);
+  harness.logger.set_level(LogLevel::kWarn);
+  harness.device.add_injection_rule(fail_get_configuration(1));
+  DeviceSession session = harness.lock.begin_session("write-features");
+
+  // When
+  const WriteFeatures features = identify_write_features(session, harness.logger);
+
+  // Then
+  EXPECT_TRUE(features.can_write);
+  EXPECT_FALSE(features.can_stream);
+  ASSERT_EQ(records.records().size(), 1U);
+  EXPECT_NE(records.records()[0].find("Real Time Streaming"), std::string::npos);
+}
+
+ImageOpticalDevice::Config vnr_config(bool svnr) {
+  ImageOpticalDevice::Config config = make_config(kProfileBdRSequential, 2);
+  config.media.bd_write_feature = true;
+  config.media.bd_write_svnr = svnr;
+  return config;
+}
+
+// TU-25-25
+TEST(MediaProbeTest, IdentifiesADriveThatSupportsVnr) {
+  // Given
+  Harness harness(vnr_config(true));
+  DeviceSession session = harness.lock.begin_session("write-features");
+
+  // When
+  const WriteFeatures features = identify_write_features(session, harness.logger);
+
+  // Then
+  EXPECT_TRUE(features.can_vnr);
+}
+
+// TU-25-26
+TEST(MediaProbeTest, IdentifiesADriveWithoutSvnr) {
+  // Given
+  Harness harness(vnr_config(false));
+  DeviceSession session = harness.lock.begin_session("write-features");
+
+  // When
+  const WriteFeatures features = identify_write_features(session, harness.logger);
+
+  // Then
+  EXPECT_FALSE(features.can_vnr);
+}
+
+// TU-25-27
+TEST(MediaProbeTest, TreatsAFailedVnrQueryAsNotSupportingVnr) {
+  // Given
+  Harness harness(vnr_config(true));
+  MemorySink& records = attach_sink(harness.logger);
+  harness.logger.set_level(LogLevel::kWarn);
+  harness.device.add_injection_rule(fail_get_configuration(2));
+  DeviceSession session = harness.lock.begin_session("write-features");
+
+  // When
+  const WriteFeatures features = identify_write_features(session, harness.logger);
+
+  // Then
+  EXPECT_TRUE(features.can_write);
+  EXPECT_FALSE(features.can_vnr);
+  ASSERT_EQ(records.records().size(), 1U);
+  EXPECT_NE(records.records()[0].find("SVNR"), std::string::npos);
+}
+
+// TU-25-28
+TEST(MediaProbeTest, IdentifiesABdRFormattedForPseudoOverwrite) {
+  // Given
+  ImageOpticalDevice::Config config = make_config(kProfileBdRSequential, 1);
+  config.media.pow_feature = true;
+  Harness harness(config);
+  DeviceSession session = harness.lock.begin_session("identify");
+
+  // When
+  const auto result = identify_media(session, harness.logger);
+
+  // Then
+  const MediaInfo* media = result.value_or_null();
+  ASSERT_NE(media, nullptr);
+  EXPECT_TRUE(media->has_pseudo_overwrite);
+}
+
+// TU-25-29
+TEST(MediaProbeTest, DoesNotAssumePseudoOverwriteWhenTheQueryFails) {
+  // Given
+  ImageOpticalDevice::Config config = make_config(kProfileBdRSequential, 1);
+  config.media.pow_feature = true;
+  Harness harness(config);
+  harness.device.add_injection_rule(fail_get_configuration(1));
+  DeviceSession session = harness.lock.begin_session("identify");
+
+  // When
+  const auto result = identify_media(session, harness.logger);
+
+  // Then
+  const MediaInfo* media = result.value_or_null();
+  ASSERT_NE(media, nullptr);
+  EXPECT_FALSE(media->has_pseudo_overwrite);
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

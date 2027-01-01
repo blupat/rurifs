@@ -1,4 +1,4 @@
-#include "blurayfs/common/result.hpp"
+#include "rurifs/common/result.hpp"
 
 #include <gtest/gtest.h>
 
@@ -6,9 +6,9 @@
 #include <string>
 #include <utility>
 
-#include "blurayfs/common/error.hpp"
+#include "rurifs/common/error.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 Result<int> fail_with(ErrorCode code, std::string detail) {
@@ -126,4 +126,4 @@ TEST(ResultTest, VoidResultErrorPointerIsNullOnSuccess) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -1,13 +1,13 @@
-#include "blurayfs/block/chunk.hpp"
+#include "rurifs/block/chunk.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cstddef>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/types.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/types.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::size_t kKib = 1024;
@@ -103,4 +103,4 @@ TEST(ChunkTest, ByteLengthCountsWholeBlocks) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

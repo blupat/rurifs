@@ -212,7 +212,7 @@ def collect_operator_locations(build_dir, translation_units, measured_files):
     measured = set(measured_files)
 
     def query_one(source):
-        argv = ["clang-query-20", "-p", build_dir, source]
+        argv = ["clang-query", "-p", build_dir, source]
         for command in CLANG_QUERY_COMMANDS:
             argv += ["-c", command]
         return subprocess.run(argv, capture_output=True, text=True, check=False).stdout

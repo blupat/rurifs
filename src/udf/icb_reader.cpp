@@ -1,4 +1,4 @@
-#include "blurayfs/udf/icb_reader.hpp"
+#include "rurifs/udf/icb_reader.hpp"
 
 #include <array>
 #include <chrono>
@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-namespace blurayfs {
+namespace rurifs {
 
 Result<std::unique_ptr<Descriptor>> read_icb_descriptor(Lba physical_lba,
                                                         std::uint32_t expected_lbn,
@@ -148,6 +148,31 @@ FileTime to_time_point(const Timestamp& stamp) noexcept {
   return point;
 }
 
+Timestamp to_timestamp(FileTime time, std::int16_t utc_offset_minutes) noexcept {
+  constexpr unsigned kTypeShift = 12;
+  constexpr unsigned kTimezoneMask = 0x0FFFU;
+  constexpr std::int64_t kMicrosecondsPerCentisecond = 10000;
+  constexpr std::int64_t kMicrosecondsPerHundred = 100;
+  const FileTime local = time + std::chrono::minutes{utc_offset_minutes};
+  const std::chrono::sys_days day = std::chrono::floor<std::chrono::days>(local);
+  const std::chrono::year_month_day date{day};
+  const std::chrono::hh_mm_ss<std::chrono::microseconds> clock{local - day};
+  const std::int64_t micros = clock.subseconds().count();
+  return Timestamp{.type_and_timezone = static_cast<std::uint16_t>(
+                       (kTypeLocalTime << kTypeShift) |
+                       (static_cast<unsigned>(utc_offset_minutes) & kTimezoneMask)),
+                   .year = static_cast<std::int16_t>(static_cast<int>(date.year())),
+                   .month = static_cast<std::uint8_t>(static_cast<unsigned>(date.month())),
+                   .day = static_cast<std::uint8_t>(static_cast<unsigned>(date.day())),
+                   .hour = static_cast<std::uint8_t>(clock.hours().count()),
+                   .minute = static_cast<std::uint8_t>(clock.minutes().count()),
+                   .second = static_cast<std::uint8_t>(clock.seconds().count()),
+                   .centiseconds = static_cast<std::uint8_t>(micros / kMicrosecondsPerCentisecond),
+                   .hundreds_of_microseconds = static_cast<std::uint8_t>(
+                       (micros % kMicrosecondsPerCentisecond) / kMicrosecondsPerHundred),
+                   .microseconds = static_cast<std::uint8_t>(micros % kMicrosecondsPerHundred)};
+}
+
 bool has_out_of_range_timezone(const Timestamp& stamp) noexcept {
   if (type_of(stamp) != kTypeLocalTime) {
     return false;
@@ -210,4 +235,4 @@ std::optional<CommonIcbFields> icb_fields_of(const Descriptor& descriptor) {
   return std::nullopt;
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -1,4 +1,4 @@
-#include "blurayfs/block/recorded_range_map.hpp"
+#include "rurifs/block/recorded_range_map.hpp"
 
 #include <gtest/gtest.h>
 
@@ -9,13 +9,13 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/optical_device.hpp"
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/device/optical_device.hpp"
+#include "rurifs/device/sense_data.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::uint64_t kTotalBlocks = 1024;
@@ -498,4 +498,4 @@ TEST(RecordedRangeMapTest, AnswersWhetherASessionExists) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

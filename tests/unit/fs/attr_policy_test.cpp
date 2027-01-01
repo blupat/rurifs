@@ -1,14 +1,14 @@
-#include "blurayfs/fs/attr_policy.hpp"
+#include "rurifs/fs/attr_policy.hpp"
 
 #include <gtest/gtest.h>
 #include <sys/stat.h>
 
 #include <cstdint>
 
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/fs/metadata_tree.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/fs/metadata_tree.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 InodeAttr make_attr(FileKind kind, std::uint32_t mode, std::uint32_t uid, std::uint32_t gid) {
@@ -185,4 +185,4 @@ TEST(AttrPolicyTest, LeavesTheFieldsOtherThanOwnershipAndPermissionsUntouched) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

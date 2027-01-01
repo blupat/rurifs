@@ -1,10 +1,10 @@
-#include "blurayfs/fs/read_ahead.hpp"
+#include "rurifs/fs/read_ahead.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cstdint>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::uint64_t kRequest = std::uint64_t{128} * 1024;
@@ -145,4 +145,4 @@ TEST(ReadAheadTest, KeepsTheWindowWhenARequestArrivesSlightlyBehind) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

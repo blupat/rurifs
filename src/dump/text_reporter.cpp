@@ -1,4 +1,4 @@
-#include "blurayfs/dump/text_reporter.hpp"
+#include "rurifs/dump/text_reporter.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -9,12 +9,12 @@
 #include <string>
 #include <string_view>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/udf/format_support.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/udf/format_support.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 namespace {
 
@@ -578,9 +578,32 @@ void write_xattr(std::ostream& out, const Palette& palette, const DumpResult& re
       << " files carry extended attributes\n";
 }
 
+void write_extents_average(std::ostream& out, const CapacityStats& stats) {
+  std::uint64_t hundredths = 0;
+  if (stats.file_count != 0) {
+    hundredths = (stats.extent_count * 100 + stats.file_count / 2) / stats.file_count;
+  }
+  out << hundredths / 100 << '.' << (hundredths % 100) / 10 << hundredths % 10;
+}
+
+void write_capacity(std::ostream& out, const Palette& palette, const DumpResult& result) {
+  write_heading(out, palette, "[Capacity]");
+  if (!result.capacity.has_value()) {
+    const bool is_bdr = result.media.has_value() && result.media->type == MediaType::kBdR;
+    out << (is_bdr ? "  (not read)\n" : "  (BD-R only)\n");
+    return;
+  }
+  const CapacityStats& stats = *result.capacity;
+  out << "  Unrecoverable : " << stats.unrecoverable_bytes << " bytes\n"
+      << "  Padding       : " << stats.padding_bytes << " bytes\n"
+      << "  Extents/file  : avg ";
+  write_extents_average(out, stats);
+  out << ", max " << stats.max_extents << " (" << stats.file_count << " files)\n";
+}
+
 void write_summary(std::ostream& out, const Palette& palette, const DumpResult& result,
                    const VolumeLayout& layout, const DumpOptions& options) {
-  out << "Target      : " << options.target << " (" << to_string(result.target_kind) << ")\n";
+  out << "Target      : " << options.target << "\n";
   write_media(out, result.media);
   write_format_support(out, palette, result.format_support);
   write_session(out, result.session);
@@ -630,6 +653,10 @@ void write_section(std::ostream& out, const Palette& palette, const DumpResult& 
     case Section::kXattr:
       write_skipped_reason(out, palette, result.format_support);
       write_xattr(out, palette, result);
+      return;
+    case Section::kCapacity:
+      write_skipped_reason(out, palette, result.format_support);
+      write_capacity(out, palette, result);
       return;
   }
   // 列挙にない値。`parse_section()` は作らないが、値として渡すことはできる。
@@ -803,4 +830,4 @@ void TextReporter::render(const DumpResult& result, const DumpOptions& options, 
   write_failures(out, palette, result.failures);
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

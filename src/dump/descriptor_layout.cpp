@@ -1,4 +1,4 @@
-#include "blurayfs/dump/descriptor_layout.hpp"
+#include "rurifs/dump/descriptor_layout.hpp"
 
 #include <algorithm>
 #include <array>
@@ -12,17 +12,17 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/result.hpp"
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/dump/reporter.hpp"
-#include "blurayfs/udf/byte_reader.hpp"
-#include "blurayfs/udf/crc_ccitt.hpp"
-#include "blurayfs/udf/descriptor.hpp"
-#include "blurayfs/udf/icb_reader.hpp"
-#include "blurayfs/udf/osta_compressed_unicode.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/result.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/dump/reporter.hpp"
+#include "rurifs/udf/byte_reader.hpp"
+#include "rurifs/udf/crc_ccitt.hpp"
+#include "rurifs/udf/descriptor.hpp"
+#include "rurifs/udf/icb_reader.hpp"
+#include "rurifs/udf/osta_compressed_unicode.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 namespace {
 
@@ -782,4 +782,4 @@ std::vector<AnnotatedBlock> annotate_block(std::span<const std::byte> block, Lba
   return annotated;
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

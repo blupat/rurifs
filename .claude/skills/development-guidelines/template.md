@@ -492,7 +492,7 @@ unordered_map を使うと O(1) に改善できます:
 | ツール | バージョン | インストール方法 |
 |--------|-----------|-----------------|
 | clang | llvm-20 | `apt-get install clang-20` |
-| CMake | 3.20+ | `apt-get install cmake` |
+| CMake | 3.24+ | `apt-get install cmake` |
 | clang-tidy | llvm-20 | `apt-get install clang-tidy-20` |
 | clang-format | llvm-20 | `apt-get install clang-format-20` |
 | Google Test | 1.14.0 | CMake FetchContent または `apt-get install libgtest-dev` |

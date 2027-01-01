@@ -1,4 +1,4 @@
-#include "blurayfs/dump/dump_cli.hpp"
+#include "rurifs/dump/dump_cli.hpp"
 
 #include <gtest/gtest.h>
 #include <scsi/sg.h>
@@ -19,21 +19,26 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/common/version.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/optical_device.hpp"
-#include "blurayfs/device/system_calls.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/common/version.hpp"
+#include "rurifs/device/device_opener.hpp"
+#include "rurifs/device/optical_device.hpp"
+#include "rurifs/device/system_calls.hpp"
+#include "rurifs/fs/file_editor.hpp"
+#include "rurifs/virtual_disc/image_device_opener.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
+#include "support/fixture/bdr_flush_harness.hpp"
+#include "support/fixture/bdr_volume.hpp"
 #include "support/image/image_builder.hpp"
 #include "support/image/udf_crc.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 [[nodiscard]] Result<ParsedCommand> parse_args(std::vector<const char*> arguments) {
-  arguments.insert(arguments.begin(), "blurayfs-dump");
+  arguments.insert(arguments.begin(), "rurifs-dump");
   return DumpCli::parse(static_cast<int>(arguments.size()), arguments.data());
 }
 
@@ -66,7 +71,7 @@ class TempFile {
   [[nodiscard]] static std::filesystem::path make_path() {
     static int counter = 0;
     ++counter;
-    std::string name = "blurayfs-dump-test-";
+    std::string name = "rurifs-dump-test-";
     name += std::to_string(static_cast<long>(::getpid()));
     name += "-";
     name += std::to_string(counter);
@@ -213,8 +218,6 @@ class FakeSystemCalls final : public SystemCalls {
   }
 };
 
-[[nodiscard]] bool always_device(const std::string& /*path*/) { return true; }
-
 struct RunOutcome {
   int status = 0;
   std::string out;
@@ -356,10 +359,11 @@ TEST(DumpCliParseTest, RejectsAnUnknownFormatAndListsTheAllowedValues) {
 // TU-21-04
 TEST(DumpCliParseTest, AcceptsEverySectionImplementedInThisBuild) {
   const std::vector<std::pair<const char*, Section>> cases{
-      {"--section=vrs", Section::kVrs},         {"--section=anchor", Section::kAnchor},
-      {"--section=vds", Section::kVds},         {"--section=partition", Section::kPartition},
-      {"--section=fileset", Section::kFileSet}, {"--section=tree", Section::kTree},
-      {"--section=xattr", Section::kXattr},     {"--section=summary", Section::kSummary},
+      {"--section=vrs", Section::kVrs},           {"--section=anchor", Section::kAnchor},
+      {"--section=vds", Section::kVds},           {"--section=partition", Section::kPartition},
+      {"--section=fileset", Section::kFileSet},   {"--section=tree", Section::kTree},
+      {"--section=xattr", Section::kXattr},       {"--section=summary", Section::kSummary},
+      {"--section=capacity", Section::kCapacity},
   };
   for (const auto& [argument, expected] : cases) {
     const Result<ParsedCommand> result = parse_args({argument, "img"});
@@ -511,7 +515,7 @@ TEST(DumpCliParseTest, TreatsHelpAsARequestThatNeedsNoTarget) {
 
   std::ostringstream out;
   DumpCli::write_usage(out);
-  EXPECT_TRUE(contains(out.str(), "usage: blurayfs-dump"));
+  EXPECT_TRUE(contains(out.str(), "usage: rurifs-dump"));
   EXPECT_TRUE(contains(out.str(), "--section"));
 }
 
@@ -551,26 +555,15 @@ TEST(DumpCliColorTest, NeverColorizesJson) {
   EXPECT_FALSE(should_colorize(Format::kJson, true, false));
 }
 
-// TU-21-46
-TEST(DumpCliTargetTest, TreatsARegularFileAsAnImage) {
-  const TempFile image(image::ImageBuilder{}.build());
-  EXPECT_FALSE(is_block_device_path(image.path()));
-}
-
-// TU-21-116
-TEST(DumpCliTargetTest, TreatsAMissingPathAsAnImage) {
-  EXPECT_FALSE(is_block_device_path("/nonexistent/blurayfs/target"));
-}
-
 // TU-21-23
 TEST(DumpCliRunTest, ReportsTheVolumeDescriptorSequenceOfAHealthyImage) {
-  const TempFile image(image::ImageBuilder{}.with_volume_identifier("BLURAYFS").build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  const TempFile image(image::ImageBuilder{}.with_volume_identifier("RURIFS").build());
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   const RunOutcome outcome = run_cli(cli, make_options(image.path(), Section::kVds));
   EXPECT_EQ(outcome.status, kExitSuccess);
-  EXPECT_TRUE(contains(outcome.out, "BLURAYFS"));
+  EXPECT_TRUE(contains(outcome.out, "RURIFS"));
   EXPECT_TRUE(outcome.err.empty());
 }
 
@@ -578,8 +571,8 @@ TEST(DumpCliRunTest, ReportsTheVolumeDescriptorSequenceOfAHealthyImage) {
 TEST(DumpCliRunTest, ReportsParseFailuresOfADamagedImage) {
   const TempFile image(
       image::ImageBuilder{}.corrupt_crc_at(image::ImageBuilder::main_vds_lba_of(0)).build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   const RunOutcome outcome = run_cli(cli, make_options(image.path(), Section::kVds));
   EXPECT_EQ(outcome.status, kExitParseFailures);
@@ -588,20 +581,20 @@ TEST(DumpCliRunTest, ReportsParseFailuresOfADamagedImage) {
 
 // TU-21-25
 TEST(DumpCliRunTest, FailsWhenTheTargetDoesNotExist) {
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   const RunOutcome outcome =
-      run_cli(cli, make_options("/nonexistent/blurayfs/target", Section::kSummary));
+      run_cli(cli, make_options("/nonexistent/rurifs/target", Section::kSummary));
   EXPECT_EQ(outcome.status, kExitFailure);
-  EXPECT_TRUE(contains(outcome.err, "blurayfs-dump:"));
+  EXPECT_TRUE(contains(outcome.err, "rurifs-dump:"));
 }
 
 // TU-21-26
 TEST(DumpCliRunTest, ReportsThatAnEmptyFileCouldNotBeAnalysed) {
   const TempFile image(std::vector<std::byte>{});
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   const RunOutcome outcome = run_cli(cli, make_options(image.path(), Section::kVrs));
   EXPECT_EQ(outcome.status, kExitParseFailures);
@@ -611,8 +604,8 @@ TEST(DumpCliRunTest, ReportsThatAnEmptyFileCouldNotBeAnalysed) {
 // TU-21-27
 TEST(DumpCliRunTest, WritesJsonWhenAskedTo) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   DumpOptions options = make_options(image.path(), Section::kVds);
   options.format = Format::kJson;
@@ -625,8 +618,8 @@ TEST(DumpCliRunTest, WritesJsonWhenAskedTo) {
 // TU-21-28
 TEST(DumpCliRunTest, DumpsRawBlocks) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   DumpOptions options = make_options(image.path(), Section::kSummary);
   options.hexdump = HexdumpRequest{.lba = 0, .count = 1};
@@ -638,8 +631,8 @@ TEST(DumpCliRunTest, DumpsRawBlocks) {
 // TU-21-29
 TEST(DumpCliRunTest, RecordsAFailureWhenTheDumpedRangeIsOutOfBounds) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   DumpOptions options = make_options(image.path(), Section::kSummary);
   options.hexdump = HexdumpRequest{.lba = 1U << 20U, .count = 1};
@@ -650,7 +643,8 @@ TEST(DumpCliRunTest, RecordsAFailureWhenTheDumpedRangeIsOutOfBounds) {
 // TU-21-47
 TEST(DumpCliRunTest, ReadsThroughTheDeviceBackendWhenTheTargetIsADeviceNode) {
   FakeSystemCalls calls;
-  DumpCli cli(calls, &always_device);
+  ScsiDeviceOpener opener(calls);
+  DumpCli cli(opener);
 
   const RunOutcome outcome = run_cli(cli, make_options("/dev/sr0", Section::kSummary));
   EXPECT_EQ(outcome.status, kExitParseFailures);
@@ -661,18 +655,19 @@ TEST(DumpCliRunTest, ReadsThroughTheDeviceBackendWhenTheTargetIsADeviceNode) {
 TEST(DumpCliRunTest, FailsWhenTheDeviceNodeCannotBeOpened) {
   FakeSystemCalls calls;
   calls.open_result = -1;
-  DumpCli cli(calls, &always_device);
+  ScsiDeviceOpener opener(calls);
+  DumpCli cli(opener);
 
   const RunOutcome outcome = run_cli(cli, make_options("/dev/sr0", Section::kSummary));
   EXPECT_EQ(outcome.status, kExitFailure);
-  EXPECT_TRUE(contains(outcome.err, "blurayfs-dump:"));
+  EXPECT_TRUE(contains(outcome.err, "rurifs-dump:"));
 }
 
 // TU-21-51
 TEST(DumpCliRunTest, ReportsTheIdentifiedMediaOfAnImage) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   const RunOutcome outcome = run_cli(cli, make_options(image.path(), Section::kSummary));
 
@@ -684,8 +679,8 @@ TEST(DumpCliRunTest, ReportsTheIdentifiedMediaOfAnImage) {
 // TU-21-52
 TEST(DumpCliRunTest, ReportsTheRecordedRangeOfAnImage) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   const RunOutcome outcome = run_cli(cli, make_options(image.path(), Section::kSummary));
 
@@ -699,7 +694,8 @@ TEST(DumpCliRunTest, ReportsTheRecordedRangeOfADeviceThatAnswersWithZeros) {
   // ボリュームを解析できなくても記録済み範囲の走査は行う。JSON はレイアウトと
   // 独立に `recorded_range` を出すため、両者が別の走査であることを確かめられる。
   FakeSystemCalls calls;
-  DumpCli cli(calls, &always_device);
+  ScsiDeviceOpener opener(calls);
+  DumpCli cli(opener);
   DumpOptions options = make_options("/dev/sr0", Section::kSummary);
   options.format = Format::kJson;
 
@@ -717,7 +713,8 @@ TEST(DumpCliRunTest, ReportsNoRecordedRangeWhenTrackInformationFails) {
   FakeSystemCalls calls;
   calls.failing_opcode = kOpcodeReadTrackInformation;
   calls.current_profile = kProfileBdRSequential;
-  DumpCli cli(calls, &always_device);
+  ScsiDeviceOpener opener(calls);
+  DumpCli cli(opener);
   DumpOptions options = make_options("/dev/sr0", Section::kSummary);
   options.format = Format::kJson;
 
@@ -734,7 +731,8 @@ TEST(DumpCliRunTest, ReportsEachTrackOfASequentialBdR) {
   calls.current_profile = kProfileBdRSequential;
   calls.tracks = {FakeTrack{.session = 1, .start = 0, .size = 4096, .last_recorded = 4095},
                   FakeTrack{.session = 2, .start = 4096, .size = 8192, .last_recorded = 5000}};
-  DumpCli cli(calls, &always_device);
+  ScsiDeviceOpener opener(calls);
+  DumpCli cli(opener);
   DumpOptions options = make_options("/dev/sr0", Section::kSummary);
   options.format = Format::kJson;
 
@@ -748,8 +746,8 @@ TEST(DumpCliRunTest, ReportsEachTrackOfASequentialBdR) {
 // TU-21-57
 TEST(DumpCliRunTest, ReportsTheFileSetOfAnImage) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   const RunOutcome outcome = run_cli(cli, make_options(image.path(), Section::kFileSet));
 
@@ -761,8 +759,8 @@ TEST(DumpCliRunTest, ReportsTheFileSetOfAnImage) {
 // TU-21-58
 TEST(DumpCliRunTest, ReportsThePartitionMapsOfAnImage) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   const RunOutcome outcome = run_cli(cli, make_options(image.path(), Section::kPartition));
 
@@ -773,8 +771,8 @@ TEST(DumpCliRunTest, ReportsThePartitionMapsOfAnImage) {
 // TU-21-59
 TEST(DumpCliRunTest, WalksTheDirectoryTreeOfAnImage) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   const RunOutcome outcome = run_cli(cli, make_options(image.path(), Section::kTree));
 
@@ -787,8 +785,8 @@ TEST(DumpCliRunTest, WalksTheDirectoryTreeOfAnImage) {
 // TU-21-86
 TEST(DumpCliRunTest, ReadsTheMetadataInChunksOfOneMebibyte) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
   DumpOptions options = make_options(image.path(), Section::kTree);
   options.format = Format::kJson;
 
@@ -801,8 +799,8 @@ TEST(DumpCliRunTest, ReadsTheMetadataInChunksOfOneMebibyte) {
 // TU-21-60
 TEST(DumpCliRunTest, RecordsAFailureWhenTheFileSetCannotBeRead) {
   const TempFile image(image::ImageBuilder{}.without_file_set().build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   const RunOutcome outcome = run_cli(cli, make_options(image.path(), Section::kTree));
 
@@ -1086,8 +1084,8 @@ TEST(DumpCliFileTreeTest, ReportsAPathThatIsNotOnTheMedium) {
 // TU-21-78
 TEST(DumpCliRunTest, FailsWhenThePathIsNotOnTheMedium) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
   DumpOptions options = make_options(image.path(), Section::kTree);
   options.path = "/absent";
 
@@ -1103,8 +1101,8 @@ TEST(DumpCliRunTest, StopsBeforeTheTreeWhenTheFormatIsNotSupported) {
   // Metadata Partition を持たないイメージは F-04 の対象外と判定される。
   const TempFile image(
       image::ImageBuilder{}.with_partition_map(image::PartitionMapKind::kPhysical).build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   const RunOutcome outcome = run_cli(cli, make_options(image.path(), Section::kTree));
 
@@ -1166,7 +1164,8 @@ void answer_two_closed_sessions(FakeSystemCalls& calls) {
 TEST(DumpCliRunTest, ReadsAndReportsTheLastClosedSession) {
   FakeSystemCalls calls;
   answer_two_closed_sessions(calls);
-  DumpCli cli(calls, &always_device);
+  ScsiDeviceOpener opener(calls);
+  DumpCli cli(opener);
   DumpOptions options = make_options("/dev/sr0", Section::kSummary);
   options.format = Format::kJson;
 
@@ -1180,7 +1179,8 @@ TEST(DumpCliRunTest, ReadsAndReportsTheLastClosedSession) {
 TEST(DumpCliRunTest, ReadsTheRequestedSession) {
   FakeSystemCalls calls;
   answer_two_closed_sessions(calls);
-  DumpCli cli(calls, &always_device);
+  ScsiDeviceOpener opener(calls);
+  DumpCli cli(opener);
   DumpOptions options = make_options("/dev/sr0", Section::kSummary);
   options.format = Format::kJson;
   options.session = 1;
@@ -1195,7 +1195,8 @@ TEST(DumpCliRunTest, ReadsTheRequestedSession) {
 TEST(DumpCliRunTest, FailsWhenTheSessionIsNotOnTheMedium) {
   FakeSystemCalls calls;
   answer_two_closed_sessions(calls);
-  DumpCli cli(calls, &always_device);
+  ScsiDeviceOpener opener(calls);
+  DumpCli cli(opener);
   DumpOptions options = make_options("/dev/sr0", Section::kSummary);
   options.session = 3;
 
@@ -1209,8 +1210,8 @@ TEST(DumpCliRunTest, FailsWhenTheSessionIsNotOnTheMedium) {
 // TU-21-93
 TEST(DumpCliRunTest, ReportsSessionOneOfMediaWithoutSessions) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
 
   const RunOutcome outcome = run_cli(cli, make_options(image.path(), Section::kSummary));
 
@@ -1225,7 +1226,8 @@ TEST(DumpCliRunTest, WritesNullWhenTheSessionCannotBeAsked) {
   calls.disc_status_bits = 0x0E;   // State of Last Session = Complete、Disc Status = Finalized
   calls.image = image::ImageBuilder{}.build();
   calls.failing_opcode = kOpcodeReadTrackInformation;
-  DumpCli cli(calls, &always_device);
+  ScsiDeviceOpener opener(calls);
+  DumpCli cli(opener);
   DumpOptions options = make_options("/dev/sr0", Section::kSummary);
   options.format = Format::kJson;
 
@@ -1239,8 +1241,8 @@ TEST(DumpCliRunTest, WritesNullWhenTheSessionCannotBeAsked) {
 // TU-21-95
 TEST(DumpCliRunTest, AcceptsOnlySessionOneOnMediaWithoutSessions) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
   DumpOptions options = make_options(image.path(), Section::kSummary);
 
   options.session = 1;
@@ -1257,7 +1259,8 @@ TEST(DumpCliRunTest, ReportsTheSessionSkippedForLackingAVolume) {
                     .with_total_blocks(2048)
                     .with_extra_avdp_at(kSecondSessionStart + 256)
                     .build();
-  DumpCli cli(calls, &always_device);
+  ScsiDeviceOpener opener(calls);
+  DumpCli cli(opener);
   DumpOptions options = make_options("/dev/sr0", Section::kSummary);
   options.format = Format::kJson;
 
@@ -1273,7 +1276,8 @@ TEST(DumpCliRunTest, ReportsTheUnreadableSessionListForARequestedSession) {
   FakeSystemCalls calls;
   answer_two_closed_sessions(calls);
   calls.failing_opcode = kOpcodeReadTrackInformation;
-  DumpCli cli(calls, &always_device);
+  ScsiDeviceOpener opener(calls);
+  DumpCli cli(opener);
   DumpOptions options = make_options("/dev/sr0", Section::kSummary);
   options.session = 2;
 
@@ -1291,7 +1295,8 @@ TEST(DumpCliRunTest, ShowsTheMediaAndUnreadStagesOfABlankMedium) {
   calls.disc_status_bits = 0x00;
   calls.tracks = {FakeTrack{.session = 1, .start = 0, .size = 1024, .last_recorded = std::nullopt}};
   calls.image = std::vector<std::byte>(std::size_t{1024} * kLogicalBlockSize, std::byte{0});
-  DumpCli cli(calls, &always_device);
+  ScsiDeviceOpener opener(calls);
+  DumpCli cli(opener);
   DumpOptions json = make_options("/dev/sr0", Section::kSummary);
   json.format = Format::kJson;
 
@@ -1310,8 +1315,8 @@ TEST(DumpCliRunTest, ShowsTheMediaAndUnreadStagesOfABlankMedium) {
 // TU-21-99
 TEST(DumpCliRunTest, ShowsTheRecognitionSequenceOfAVolumeWithoutAnAnchor) {
   const TempFile image(image::ImageBuilder{}.without_avdp().build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
   DumpOptions anchor = make_options(image.path(), Section::kAnchor);
   anchor.format = Format::kJson;
 
@@ -1328,8 +1333,8 @@ TEST(DumpCliRunTest, ShowsTheRecognitionSequenceOfAVolumeWithoutAnAnchor) {
 // TU-21-100
 TEST(DumpCliRunTest, LeavesTheFormatUndecidedWhenTheDescriptorsCannotBeRead) {
   const TempFile image(image::ImageBuilder{}.without_vds().build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
   DumpOptions options = make_options(image.path(), Section::kSummary);
   options.format = Format::kJson;
 
@@ -1349,7 +1354,8 @@ TEST(DumpCliRunTest, LeavesTheFormatUndecidedWhenTheRecognitionSequenceCannotBeR
   calls.disc_status_bits = 0x0E;  // State of Last Session = Complete、Disc Status = Finalized
   calls.image = image::ImageBuilder{}.build();
   calls.failing_opcode = kOpcodeRead10;
-  DumpCli cli(calls, &always_device);
+  ScsiDeviceOpener opener(calls);
+  DumpCli cli(opener);
   DumpOptions options = make_options("/dev/sr0", Section::kSummary);
   options.format = Format::kJson;
 
@@ -1381,8 +1387,8 @@ TEST(DumpCliParseTest, AcceptsAnnotateWithHexdump) {
 // TU-21-104
 TEST(DumpCliRunTest, AnnotatesTheAnchorVolumeDescriptorPointer) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
   DumpOptions options = make_options(image.path(), Section::kSummary);
   options.hexdump = HexdumpRequest{.lba = 256, .count = 1, .annotate = true};
 
@@ -1396,8 +1402,8 @@ TEST(DumpCliRunTest, AnnotatesTheAnchorVolumeDescriptorPointer) {
 // TU-21-105
 TEST(DumpCliRunTest, RecordsTheBlocksThatAreNotDescriptors) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
   DumpOptions options = make_options(image.path(), Section::kSummary);
   options.hexdump = HexdumpRequest{.lba = 16, .count = 2, .annotate = true};
 
@@ -1411,8 +1417,8 @@ TEST(DumpCliRunTest, RecordsTheBlocksThatAreNotDescriptors) {
 // TU-21-106
 TEST(DumpCliRunTest, RecordsADescriptorWhoseCrcDoesNotMatchUnderItsName) {
   const TempFile image(image::ImageBuilder{}.corrupt_crc_at(image::kDefaultAnchorLba).build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
   DumpOptions options = make_options(image.path(), Section::kSummary);
   options.hexdump = HexdumpRequest{.lba = 256, .count = 1, .annotate = true};
   options.format = Format::kJson;
@@ -1428,8 +1434,8 @@ TEST(DumpCliRunTest, RecordsADescriptorWhoseCrcDoesNotMatchUnderItsName) {
 // TU-21-107
 TEST(DumpCliRunTest, ReportsAnAnnotatedDumpThatCouldNotBeRead) {
   const TempFile image(image::ImageBuilder{}.build());
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
   DumpOptions options = make_options(image.path(), Section::kSummary);
   options.hexdump = HexdumpRequest{.lba = 100000, .count = 1, .annotate = true};
 
@@ -1454,8 +1460,8 @@ TEST(DumpCliRunTest, KeepsAnnotatingAfterAFileIdentifierWhoseNameCannotBeDecoded
   bytes[second + 4] =
       std::byte{image::tag_checksum(std::span<const std::byte>(bytes).subspan(second, 16))};
   const TempFile image(bytes);
-  FakeSystemCalls calls;
-  DumpCli cli(calls);
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
   DumpOptions options = make_options(image.path(), Section::kSummary);
   options.hexdump = HexdumpRequest{.lba = image::kRootContentLba, .count = 1, .annotate = true};
   options.format = Format::kJson;
@@ -1500,7 +1506,7 @@ TEST(DumpCliParseTest, UsageListsHelpAndVersion) {
   std::ostringstream out;
   DumpCli::write_usage(out);
 
-  EXPECT_TRUE(contains(out.str(), "       blurayfs-dump -h | --help | -V | --version\n"));
+  EXPECT_TRUE(contains(out.str(), "       rurifs-dump -h | --help | -V | --version\n"));
   EXPECT_TRUE(contains(out.str(), "  -h, --help "));
   EXPECT_TRUE(contains(out.str(), "  -V, --version "));
 }
@@ -1510,7 +1516,7 @@ TEST(DumpCliParseTest, WritesTheNameAndTheVersion) {
   std::ostringstream out;
   DumpCli::write_version(out);
 
-  EXPECT_EQ(out.str(), "blurayfs-dump " + std::string{kVersion} + "\n");
+  EXPECT_EQ(out.str(), "rurifs-dump " + std::string{kVersion} + "\n");
 }
 
 // TU-21-114
@@ -1527,7 +1533,8 @@ TEST(DumpCliRunTest, ShowsANonBluRayMediumWithoutReadingTheVolume) {
   calls.current_profile = 0x0010;
   calls.tracks = {FakeTrack{.session = 1, .start = 0, .size = 1024, .last_recorded = std::nullopt}};
   calls.image = std::vector<std::byte>(std::size_t{1024} * kLogicalBlockSize, std::byte{0});
-  DumpCli cli(calls, &always_device);
+  ScsiDeviceOpener opener(calls);
+  DumpCli cli(opener);
 
   const RunOutcome text = run_cli(cli, make_options("/dev/sr0", Section::kSummary));
 
@@ -1541,5 +1548,282 @@ TEST(DumpCliRunTest, ShowsANonBluRayMediumWithoutReadingTheVolume) {
   EXPECT_TRUE(contains(text.out, "[File Set Descriptor]\n  (not read)"));
 }
 
+// イメージの隣に、書式の誤った状態のファイルを置く。破棄すると消す。
+class MalformedStateFile {
+ public:
+  explicit MalformedStateFile(const std::string& image) : path_(image + ".media") {
+    std::ofstream out(path_, std::ios::binary);
+    out << "rurifs-media-state 2\n";
+  }
+
+  MalformedStateFile(const MalformedStateFile&) = delete;
+  MalformedStateFile(MalformedStateFile&&) = delete;
+  MalformedStateFile& operator=(const MalformedStateFile&) = delete;
+  MalformedStateFile& operator=(MalformedStateFile&&) = delete;
+
+  ~MalformedStateFile() {
+    std::error_code code;
+    std::filesystem::remove(path_, code);
+  }
+
+ private:
+  std::filesystem::path path_;
+};
+
+// TU-21-118
+TEST(DumpCliRunTest, OpensAnImageInTheStateOfItsStateFile) {
+  const TempFile image(image::ImageBuilder{}.build());
+  const MalformedStateFile state(image.path());
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
+
+  const RunOutcome outcome = run_cli(cli, make_options(image.path(), Section::kSummary));
+
+  EXPECT_EQ(outcome.status, kExitFailure);
+  EXPECT_TRUE(contains(outcome.err, "device_io"));
+}
+
+// `DumpCli` が開く装置を仮想 BD-R にするため。
+class ForwardedDevice final : public OpticalDevice {
+ public:
+  ForwardedDevice(OpticalDevice& inner, std::optional<std::uint8_t> failing_opcode)
+      : inner_(inner), failing_opcode_(failing_opcode) {}
+
+  Result<CommandOutcome> execute(std::span<const std::byte> cdb, DataBuffer& data,
+                                 std::chrono::milliseconds timeout) override {
+    if (failing_opcode_.has_value()) {
+      if (std::to_integer<std::uint8_t>(cdb.front()) == *failing_opcode_) {
+        return Error{.code = ErrorCode::kDeviceIo,
+                     .sense = std::nullopt,
+                     .lba = std::nullopt,
+                     .detail = "injected"};
+      }
+    }
+    return inner_.execute(cdb, data, timeout);
+  }
+
+  [[nodiscard]] DeviceCapabilities capabilities() const override { return inner_.capabilities(); }
+
+ private:
+  OpticalDevice& inner_;
+  std::optional<std::uint8_t> failing_opcode_;
+};
+
+class ForwardingOpener final : public DeviceOpener {
+ public:
+  explicit ForwardingOpener(OpticalDevice& device,
+                            std::optional<std::uint8_t> failing_opcode = std::nullopt)
+      : device_(device), failing_opcode_(failing_opcode) {}
+
+  Result<std::unique_ptr<OpticalDevice>> open(const std::string& /*target*/,
+                                              bool /*exclusive*/) override {
+    return std::unique_ptr<OpticalDevice>(
+        std::make_unique<ForwardedDevice>(device_, failing_opcode_));
+  }
+
+ private:
+  OpticalDevice& device_;
+  std::optional<std::uint8_t> failing_opcode_;
+};
+
+constexpr std::uint8_t kReadTrackInformationOpcode = 0x52;
+
+[[nodiscard]] RunOutcome run_capacity_json(
+    OpticalDevice& device, std::optional<std::uint8_t> failing_opcode = std::nullopt) {
+  ForwardingOpener opener(device, failing_opcode);
+  DumpCli cli(opener);
+  DumpOptions options = make_options("bd-r", Section::kCapacity);
+  options.format = Format::kJson;
+  return run_cli(cli, options);
+}
+
+[[nodiscard]] std::uint64_t json_number(std::string_view json, std::string_view key) {
+  const std::string needle = "\"" + std::string(key) + "\":";
+  const std::size_t at = json.find(needle);
+  if (at == std::string_view::npos) {
+    return 0;
+  }
+  return std::stoull(std::string(json.substr(at + needle.size(), 20)));
+}
+
+constexpr std::uint64_t kEccBlockBytes =
+    std::uint64_t{kLogicalBlocksPerEccBlock} * kLogicalBlockSize;
+
+// TU-21-119
+TEST(DumpCliParseTest, RejectsAPathWithTheCapacitySection) {
+  const Result<ParsedCommand> result = parse_args({"--section=capacity", "--path=/", "img"});
+
+  const Error* error = result.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kInvalidOption);
+}
+
+// TU-21-120
+TEST(DumpCliRunTest, CountsTheOldRegionOfARewrittenFileAsUnrecoverable) {
+  fixture::BdrVolume volume;
+  ASSERT_TRUE(volume.is_formatted());
+  const std::unique_ptr<fixture::BdrHarness> made = fixture::BdrHarness::make(volume);
+  ASSERT_NE(made, nullptr);
+  const std::vector<std::byte> data = fixture::pattern_of(kEccBlockBytes, 0x41);
+  ASSERT_TRUE(made->wrote(0, data));
+  ASSERT_TRUE(made->flusher.finish().has_value());
+  const RunOutcome before = run_capacity_json(volume.device());
+
+  ASSERT_TRUE(made->wrote(0, fixture::pattern_of(kEccBlockBytes, 0x42)));
+  ASSERT_TRUE(made->flusher.finish().has_value());
+  const RunOutcome after = run_capacity_json(volume.device());
+
+  EXPECT_EQ(before.status, 0);
+  EXPECT_EQ(after.status, 0);
+  EXPECT_GE(json_number(after.out, "unrecoverable_bytes"),
+            json_number(before.out, "unrecoverable_bytes") + kEccBlockBytes);
+}
+
+// TU-21-121
+TEST(DumpCliRunTest, CountsTheUnusedPartOfAFileTailAsPadding) {
+  fixture::BdrVolume volume;
+  ASSERT_TRUE(volume.is_formatted());
+  const std::unique_ptr<fixture::BdrHarness> made = fixture::BdrHarness::make(volume);
+  ASSERT_NE(made, nullptr);
+  const RunOutcome before = run_capacity_json(volume.device());
+  ASSERT_TRUE(made->wrote(0, fixture::pattern_of(5000, 0x43)));
+  ASSERT_TRUE(made->flusher.finish().has_value());
+
+  const RunOutcome after = run_capacity_json(volume.device());
+
+  EXPECT_GE(json_number(after.out, "padding_bytes"),
+            json_number(before.out, "padding_bytes") + (std::uint64_t{29} * kLogicalBlockSize));
+  EXPECT_EQ(json_number(after.out, "files"), 1U);
+}
+
+// TU-21-122
+TEST(DumpCliRunTest, ReportsOnlyTheFileEntryPaddingRightAfterTheLogicalFormat) {
+  fixture::BdrVolume volume;
+  ASSERT_TRUE(volume.is_formatted());
+
+  const RunOutcome outcome = run_capacity_json(volume.device());
+
+  EXPECT_EQ(outcome.status, 0);
+  EXPECT_EQ(json_number(outcome.out, "unrecoverable_bytes"), 0U);
+  EXPECT_EQ(json_number(outcome.out, "padding_bytes"),
+            2 * (kLogicalBlocksPerEccBlock - 1) * kLogicalBlockSize);
+}
+
+// TU-21-123
+TEST(DumpCliRunTest, ShowsNoCapacityForABdreWithoutReadingTheFileSet) {
+  const TempFile image(image::ImageBuilder{}.build());
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
+  DumpOptions capacity = make_options(image.path(), Section::kCapacity);
+  capacity.format = Format::kJson;
+  DumpOptions fileset = make_options(image.path(), Section::kFileSet);
+  fileset.format = Format::kJson;
+
+  const RunOutcome capacity_outcome = run_cli(cli, capacity);
+  const RunOutcome fileset_outcome = run_cli(cli, fileset);
+
+  EXPECT_EQ(capacity_outcome.status, 0);
+  EXPECT_TRUE(contains(capacity_outcome.out, R"("capacity":null)"));
+  EXPECT_LT(json_number(capacity_outcome.out, "commands_issued"),
+            json_number(fileset_outcome.out, "commands_issued"));
+}
+
+// TU-21-124
+TEST(DumpCliRunTest, RecordsAFailureWhenTheTracksOfABdrCannotBeRead) {
+  fixture::BdrVolume volume;
+  ASSERT_TRUE(volume.is_formatted());
+
+  const RunOutcome outcome = run_capacity_json(volume.device(), kReadTrackInformationOpcode);
+
+  EXPECT_EQ(outcome.status, 3);
+  EXPECT_TRUE(contains(outcome.out, "CapacityRange"));
+  EXPECT_TRUE(contains(outcome.out, R"("capacity":null)"));
+}
+
+// TU-21-125
+TEST(DumpCliRunTest, CountsAPunchedRegionAsUnrecoverable) {
+  fixture::BdrVolume volume;
+  ASSERT_TRUE(volume.is_formatted());
+  const std::unique_ptr<fixture::BdrHarness> made = fixture::BdrHarness::make(volume);
+  ASSERT_NE(made, nullptr);
+  FileEditor editor(made->source, made->dirty, made->writer, made->committer, made->space, made->fs,
+                    made->statistics, 65536U);
+  ASSERT_TRUE(made->wrote(0, fixture::pattern_of(3 * kEccBlockBytes, 0x44)));
+  ASSERT_TRUE(made->flusher.finish().has_value());
+  const RunOutcome before = run_capacity_json(volume.device());
+
+  const Result<void> punched =
+      editor.allocate(made->file_ino, FallocateMode::kPunchHole, kEccBlockBytes, kEccBlockBytes);
+  ASSERT_EQ(punched.error_if_failed(), nullptr);
+  ASSERT_TRUE(made->flusher.finish().has_value());
+  const RunOutcome after = run_capacity_json(volume.device());
+
+  EXPECT_GE(json_number(after.out, "unrecoverable_bytes"),
+            json_number(before.out, "unrecoverable_bytes") + kEccBlockBytes);
+}
+
+// TU-21-126
+TEST(DumpCliFileTreeTest, ReadsNoCapacityWithoutATrackedRange) {
+  FileTreeHarness harness(image::ImageBuilder{}.build(), 128);
+  const VolumeLayout layout = tree_layout();
+  DumpResult result;
+
+  const Result<void> collected =
+      collect_file_tree(harness.inputs(layout), make_options("img", Section::kCapacity), result);
+
+  EXPECT_EQ(collected.error_if_failed(), nullptr);
+  EXPECT_FALSE(result.capacity.has_value());
+}
+
+// TU-21-127
+TEST(DumpCliTest, ParsesTheJournalOption) {
+  const Result<ParsedCommand> parsed = parse_args({"--format=json", "--journal=/tmp/j"});
+  const ParsedCommand* command = parsed.value_or_null();
+  ASSERT_NE(command, nullptr);
+  EXPECT_EQ(command->options.journal, std::optional<std::string>{"/tmp/j"});
+  EXPECT_EQ(command->options.format, Format::kJson);
+}
+
+// TU-21-128
+TEST(DumpCliTest, RejectsTheJournalOptionWithATarget) {
+  const Result<ParsedCommand> parsed = parse_args({"--journal=/tmp/j", "/dev/sr0"});
+  ASSERT_NE(parsed.error_if_failed(), nullptr);
+  EXPECT_EQ(parsed.error_if_failed()->code, ErrorCode::kInvalidOption);
+}
+
+// TU-21-129
+TEST(DumpCliTest, RejectsTheJournalOptionWithAnotherOption) {
+  const Result<ParsedCommand> parsed = parse_args({"--journal=/tmp/j", "--section=tree"});
+  ASSERT_NE(parsed.error_if_failed(), nullptr);
+  EXPECT_EQ(parsed.error_if_failed()->code, ErrorCode::kInvalidOption);
+}
+
+// TU-21-130
+TEST(DumpCliTest, RejectsAnEmptyJournalDirectory) {
+  const Result<ParsedCommand> parsed = parse_args({"--journal="});
+  ASSERT_NE(parsed.error_if_failed(), nullptr);
+  EXPECT_EQ(parsed.error_if_failed()->code, ErrorCode::kInvalidOption);
+}
+
+// TU-21-131
+TEST(DumpCliTest, ReportsAJournalWithoutOpeningTheDevice) {
+  ImageDeviceOpener opener;
+  DumpCli cli(opener);
+  DumpOptions options;
+  options.journal = "/nonexistent/00000000000000000000000000000000";
+
+  const RunOutcome outcome = run_cli(cli, options);
+
+  EXPECT_EQ(outcome.status, kExitFailure);
+  EXPECT_TRUE(contains(outcome.err, "not a journal directory"));
+}
+
+// TU-21-132
+TEST(DumpCliTest, UsageShowsTheJournalOption) {
+  std::ostringstream out;
+  DumpCli::write_usage(out);
+  EXPECT_TRUE(contains(out.str(), "--journal=<dir>"));
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

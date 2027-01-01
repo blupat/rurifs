@@ -21,7 +21,7 @@
 ### 基本型
 
 ```cpp
-namespace blurayfs {
+namespace rurifs {
 
 // F-05: LBA 自体は 32 bit に収まるが、バイト換算 (lba * 2048) で桁あふれさせないため 64 bit 幅
 using Lba          = std::uint64_t;   // 物理 LBA (2048 バイト単位)
@@ -33,6 +33,8 @@ inline constexpr std::uint32_t kLogicalBlockSize          = 2048;       // BD �
 inline constexpr std::uint32_t kEccBlockSize              = 64 * 1024;  // F-08 / F-25
 inline constexpr std::uint32_t kLogicalBlocksPerEccBlock  = kEccBlockSize / kLogicalBlockSize;  // 32
 inline constexpr Ino           kRootIno                   = 1;          // FUSE_ROOT_ID
+// 規則に合わない UniqueID を持つファイルへ振る、代わりの inode 番号の印 (F-09)
+inline constexpr Ino           kSubstituteBit             = Ino{1} << 63;
 
 // 読み出したバイト列の入れ物。BlockCache が保持する 1 ECC ブロック分の実体と、
 // そこから写した内容の双方が同じ型になるようにする。レイヤーをまたいで
@@ -44,7 +46,10 @@ using ByteBuffer = std::vector<std::byte>;
 // 所有者欄を `-` と書く。
 inline constexpr std::uint32_t kUnsetOwnerId = 0xFFFFFFFFU;
 
-} // namespace blurayfs
+// 1 ファイルのエクステント数の上限 (F-02 / F-25)。読み出しと書き込みの両方が使う
+inline constexpr std::uint32_t kMaxExtentsPerFile = 65536;
+
+} // namespace rurifs
 ```
 
 **非メンバ関数一覧**（`ExtentKind`/`FileKind`/`FailureAction`/`ExtendedAttributeSpace`に
@@ -101,9 +106,10 @@ constexpr bool is_hole(ExtentKind kind) noexcept {
 **制約**:
 - `FileExtent` の列はファイル内オフセットの昇順に整列し、隙間・重なりを持たない
   (パース時に検証し、破綻していれば当該ファイルを `EIO` 扱いとする)
-- `length` の総和は File Entry の Information Length と一致しなければならない。
-  不一致は WARNING を記録し、Information Length を正とする
-- **最後の `FileExtent` を除き、`length` は Logical Block Size (2048) の整数倍である**
+- ファイル本体の Allocation Descriptor の長さの総和は File Entry の Information Length と一致しなければならない。
+  不一致は WARNING を記録し、Information Length を正とする。ファイル本体は、総和が Information Length に
+  達した後ろに続く `kNotRecorded` のエクステント（ファイル後部）を除いた部分である。ファイル後部は照合しない
+- **ファイル本体の最後の `FileExtent` を除き、`length` は Logical Block Size (2048) の整数倍である**
   読み出し時にこれを満たさない中間エクステントを検出した場合、
   descriptor の内容に従って読み出しを継続しつつ `ParseFailureLog` へ記録する
 
@@ -131,7 +137,7 @@ struct EntityId {
 // timestamp。12 バイト。
 struct Timestamp {
     std::uint16_t type_and_timezone = 0;
-    std::uint16_t year = 0;
+    std::int16_t  year = 0;
     std::uint8_t  month = 0;
     std::uint8_t  day = 0;
     std::uint8_t  hour = 0;
@@ -146,6 +152,7 @@ struct Timestamp {
 // LogicalVolumeIntegrityDescriptor そのものを持たないのは、ここで要るのが
 // 「ボリュームの状態」だけであり、descriptor の生の並びではないためである
 struct LvidState {
+    Lba           location = 0;         // LVID を読んだ LBA。記録のときに同じ位置へ書く
     Timestamp     recording_time;
     std::uint32_t integrity_type = 0;   // 0 = open / 1 = close
     std::uint64_t next_unique_id = 0;
@@ -154,6 +161,12 @@ struct LvidState {
     std::uint16_t minimum_read_revision = 0;    // LVID Implementation Use 由来
     std::uint16_t minimum_write_revision = 0;
     std::uint16_t maximum_write_revision = 0;
+    // LVID Implementation Use の Implementation Identifier。Implementation Use が無ければゼロのまま。
+    // Open のまま残した実装が rurifs かの判定に使う
+    EntityId      implementation_id;
+    // 記録できるかの判定に使う。マウントの最初の記録とアンマウントで LVID の partition ごとの表と Implementation Use を書き直すため
+    std::uint32_t number_of_partitions = 0;     // LVID の Number of Partitions
+    bool          has_implementation_use = false;  // Implementation Use が 46 バイト以上ある
 };
 ```
 
@@ -277,7 +290,6 @@ public:
     explicit ParseFailureLog(std::size_t max_entries);
 
     void record(ParseFailure failure);   // 上限に達した後は件数だけ数える
-
     [[nodiscard]] std::span<const ParseFailure> entries() const noexcept;
     [[nodiscard]] std::size_t total() const noexcept;   // 記録しなかった分を含む総数
     [[nodiscard]] bool empty() const noexcept;
@@ -317,17 +329,17 @@ private:
 - 上限を超えて捨てた分は `truncated()` で開示する。握り潰さない
 - **書き込みはマウント時のツリー構築に限る**。F-08 によりマウント後の解析は発生しないため、
   スレッド安全にしない
-- `total()` が 0 でないことが、`blurayfs-dump` の終了ステータス 3 と JSON の
+- `total()` が 0 でないことが、`rurifs-dump` の終了ステータス 3 と JSON の
   `parse_failures` に対応する
   ([functional-design-dump-output.md](functional-design-dump-output.md))。
-  `blurayfs` 本体では WARNING ログへ出し、マウント自体は継続する (F-04)
+  `rurifs` 本体では WARNING ログへ出し、マウント自体は継続する (F-04)
 
 ### エンティティ: InodeAttr / DirEntry / FileContent
 
-`FileKind` / `Timestamps` / `FileExtent` は `include/blurayfs/common/types.hpp` に置く。
-`blurayfs-dump` の表示用ツリーが fs レイヤーへ依存せずに同じ値を扱えるようにするため
+`FileKind` / `Timestamps` / `FileExtent` は `include/rurifs/common/types.hpp` に置く。
+`rurifs-dump` の表示用ツリーが fs レイヤーへ依存せずに同じ値を扱えるようにするため
 である (F-11)。以降の `InodeAttr` / `DirEntry` / `MetadataTree` /
-`FileContent` は `include/blurayfs/fs/metadata_tree.hpp` に置く（`Node`自体は
+`FileContent` は `include/rurifs/fs/metadata_tree.hpp` に置く（`Node`自体は
 「Node」節を参照。メソッドを持つ実クラスのため独立見出しとする）。
 
 ```cpp
@@ -356,14 +368,19 @@ Timestamp / LvidState`参照）を暦として解釈した後の値であり、�
 変換規則は [functional-design-udf-tree.md](functional-design-udf-tree.md)「icb_reader」節が定める。
 `FileTime` をマイクロ秒単位にするのは、UDF の日時の精度がマイクロ秒までであり、マイクロ秒単位の 64 ビット整数
 （約 ±29 万年）なら UDF の年の欄（Int16）のどの値でも溢れないためである。ナノ秒単位（`system_clock` の既定）では
-約 1677〜2262 年しか表せない。無効の印が付いた日時も値は持つ（`stat(2)` はその値を返し、`blurayfs-dump` は
+約 1677〜2262 年しか表せない。無効の印が付いた日時も値は持つ（`stat(2)` はその値を返し、`rurifs-dump` は
 `null` / `-` を出す）。
 
 ```cpp
 struct InodeAttr {
     Ino           ino = 0;
     FileKind      kind = FileKind::kUnsupported;
-    std::uint64_t size = 0;          // Information Length
+    // 隠しか (F-16)。ツリーを組み立てるときに最初に見つけた名前の、File Characteristics の Existence ビット。
+    // ルートと、マウントの後に作ったものは偽
+    bool          is_hidden = false;
+    // Information Length。リンク先を復元できたシンボリックリンクでは、FileSystem::getattr() が
+    // リンク先の文字列のバイト数に置き換える。
+    std::uint64_t size = 0;
     std::uint32_t link_count = 1;    // File Link Count (F-02)
     // 種別ビットを含む st_mode。`inode_mode_of(kind, permissions)` (common レイヤーの
     // file_mode) が、File Entry の Permissions 欄と File Type
@@ -378,7 +395,8 @@ struct InodeAttr {
     // 「ExtendedAttributeParser」を参照。
     std::uint64_t rdev = 0;
     // st_blocks (512 バイト単位)。**Allocation Descriptor の種別 0 と種別 1 の長さの和**から
-    // 算出する。種別 2 (未割当) は媒体を消費しないため含めない。
+    // 算出する。種別 2 (未割当) は媒体を消費しないため含めない。embedded data のファイルは中身の長さから
+    // 算出する。ノードの値は dirty のデータを含まず、FileSystem::getattr() が足す。
     // File Entry の LogicalBlocksRecorded (種別 0 のみ) とは**別の値**であり、
     // 計算を共有しない (F-02 / F-31)。
     std::uint64_t blocks = 0;
@@ -387,7 +405,7 @@ struct InodeAttr {
 
 // readdir(2) の応答 (F-02)。cookie 以降の残りを指すだけで、複製しない。
 // FileSystem::readdir() が返す span は Snapshot が生きているあいだ有効である。
-// FsStat と併せて include/blurayfs/fs/file_system.hpp が持つ (FileSystem の応答型
+// FsStat と併せて include/rurifs/fs/file_system.hpp が持つ (FileSystem の応答型
 // であり、UDF レイヤーから参照されないため common/types.hpp には置かない)。
 struct DirSpan {
     std::span<const DirEntry> entries;   // cookie 以降の残り全部
@@ -412,7 +430,16 @@ struct DirEntry {
     std::string name;                // UTF-8 へ変換済み (OSTA Compressed Unicode)
     Ino         ino = 0;
     FileKind    kind = FileKind::kUnsupported;
-    bool        hidden = false;      // File Characteristics の存在ビット (F-02 / F-16)
+    bool        hidden = false;      // File Characteristics の Existence ビット (F-02 / F-16)
+    std::uint32_t unique_id = 0;     // FID の ICB の long_ad にある UDF Unique ID。ディレクトリを書き直すときに同じ値を書く
+};
+
+// ディレクトリの中の名前 1 つを指す
+struct DirectoryName {
+    Ino         directory = 0;
+    std::string name;
+
+    [[nodiscard]] bool operator==(const DirectoryName&) const = default;
 };
 
 // File Entry が持つ 2 つの Extended Attributes Space。**ディスク上のバイト列のまま**保持する
@@ -429,7 +456,7 @@ struct ExtendedAttributeSpaces {
 struct XattrEntry {
     std::string  name;               // "user.foo" 等、名前空間を含む完全名
     std::vector<std::byte> value;    // 中身は解釈しない不透明なバイト列
-    bool         read_only = false;  // user.udf.* / 合成値は書き込み不可 (F-15 / F-28)
+    bool         read_only = false;  // user.udf.* は書き込み不可 (F-15 / F-28)
 };
 
 // Extended Attribute が置かれていた領域。
@@ -439,7 +466,7 @@ enum class ExtendedAttributeSpace : std::uint8_t {
 };
 
 // 解析した Extended Attribute 1 件を、マッピングする前の形のまま保持する。
-// blurayfs-dump --section=xattr はマッピング後の XattrEntry と併せてこれを出力する。
+// rurifs-dump --section=xattr はマッピング後の XattrEntry と併せてこれを出力する。
 // マッピング規則で公開されない Extended Attribute が媒体上に存在することを確認できるようにするため。
 struct RawExtendedAttribute {
     std::uint32_t type = 0;    // Attribute Type
@@ -450,8 +477,8 @@ struct RawExtendedAttribute {
     std::vector<std::byte> payload;         // 種別ごとの可変部（先頭の共通12バイトを除いた残り）
 };
 
-// 1 ファイルが保持する Extended Attributes Space の合計の上限 (バイト)。F-28 が定める
-// 「1 ファイルあたりの xattr 合計 256 KiB」と同じ値。壊れた媒体が巨大な
+// 1 ファイルが保持する Extended Attributes Space の合計の上限 (バイト)。F-28 の
+// 1 ファイルあたりの合計は、この大きさで数える。壊れた媒体が巨大な
 // エクステントを宣言してもメモリが際限なく増えないようにする。
 inline constexpr std::size_t kMaxExtendedAttributeBytes = std::size_t{256} * 1024;
 
@@ -473,8 +500,8 @@ using FileContent = std::variant<
 ### Node
 
 **説明**: メタデータツリーのノード。**バージョン単位で不変** (F-20)。構築完了後、
-いかなるフィールドも変更されない。`include/blurayfs/fs/metadata_tree.hpp`に実体を
-持つが、`blurayfs-dump`の表示用ツリーからも同じ値が参照される横断的な型のため、
+いかなるフィールドも変更されない。`include/rurifs/fs/metadata_tree.hpp`に実体を
+持つが、`rurifs-dump`の表示用ツリーからも同じ値が参照される横断的な型のため、
 本書（横断的なデータモデル定義）で扱う。
 
 **責務**: 1つのinodeが持つ属性・子・内容・Extended Attributes Space を、不変の形でまとめて保持する (F-20)。
@@ -484,7 +511,8 @@ class Node {
 public:
     Node(InodeAttr attr, std::vector<DirEntry> children, FileContent content,
         std::uint64_t covered_length, bool has_named_streams,
-        std::shared_ptr<const ExtendedAttributeSpaces> xattr_spaces) noexcept;
+        std::shared_ptr<const ExtendedAttributeSpaces> xattr_spaces,
+        const LogicalBlockAddress& icb = {}) noexcept;
 
     const InodeAttr&               attr() const noexcept;
     // ディレクトリのみ。名前昇順に整列済み (lookup の二分探索のため)
@@ -497,9 +525,9 @@ public:
     std::uint64_t                  covered_length() const noexcept;
     // Extended Attributes Space (F-15)。Extended Attribute を持たないノードでは nullptr になる。
     const ExtendedAttributeSpaces* xattr_spaces() const noexcept;
-    // Stream Directory ICB を持つか (F-02)。P0 では解釈しないため、
-    // 「表示していない情報がある」ことを blurayfs-dump へ伝えるためだけに保持する。
     bool                           has_named_streams() const noexcept;
+    // File Entry / Extended File Entry の位置
+    const LogicalBlockAddress&     icb() const noexcept;
 
 private:
     InodeAttr                attr_;
@@ -510,6 +538,7 @@ private:
     std::shared_ptr<const ExtendedAttributeSpaces> xattr_spaces_;
     std::uint64_t            covered_length_ = 0;
     bool                     has_named_streams_ = false;
+    LogicalBlockAddress      icb_;
 };
 ```
 
@@ -517,13 +546,14 @@ private:
 
 | メソッド | アクセス | 引数の意味 | 戻り値の意味 | 失敗時 |
 |---|---|---|---|---|
-| `Node()`（コンストラクタ） | `public` | `attr`/`children`/`content`/`covered_length`/`has_named_streams`/`xattr_spaces`: 各フィールドの初期値。`DirectoryTreeBuilder`が組み立てる | - | - |
+| `Node()`（コンストラクタ） | `public` | `attr`/`children`/`content`/`covered_length`/`has_named_streams`/`xattr_spaces`/`icb`: 各フィールドの初期値。`DirectoryTreeBuilder`が組み立てる | - | - |
 | `attr` | `public` | なし | ディスク上の生の属性（`InodeAttr`） | 失敗しない |
 | `children` | `public` | なし | 子の一覧。ディレクトリのみ非空、名前昇順に整列済み（lookupの二分探索のため） | 失敗しない |
 | `content` | `public` | なし | 通常ファイル/シンボリックリンクの内容の所在（`FileContent`） | 失敗しない |
 | `covered_length` | `public` | なし | Allocation Descriptor を解決できた範囲 (F-02)。`attr_.size`より小さい場合、これ以降への`read(2)`は`EIO`となる | 失敗しない |
 | `xattr_spaces` | `public` | なし | Extended Attributes Space。Extended Attribute を持たないノードでは`nullptr` | 失敗しない |
-| `has_named_streams` | `public` | なし | Stream Directory ICBを持つか (F-02)。P0では解釈しないため、「表示していない情報がある」ことを`blurayfs-dump`へ伝えるためだけに保持する | 失敗しない |
+| `has_named_streams` | `public` | なし | Stream Directory ICBを持つか (F-02)。解釈しないため、「表示していない情報がある」ことを`rurifs-dump`へ伝えるためと、記録できるかの判定のために保持する | 失敗しない |
+| `icb` | `public` | なし | File Entry / Extended File Entry の位置 | 失敗しない |
 
 **フィールド一覧**:
 
@@ -535,6 +565,7 @@ private:
 | `xattr_spaces_` | `private` | Extended Attributes Space。大多数のノードは Extended Attribute を持たないため、空の場合はベクタ2本を置かずポインタ1本で済ませる (F-08) |
 | `covered_length_` | `private` | Allocation Descriptor を解決できた範囲 |
 | `has_named_streams_` | `private` | Stream Directory ICBを持つか |
+| `icb_` | `private` | File Entry / Extended File Entry の位置 |
 
 **依存関係**: `InodeAttr` / `DirEntry` / `FileContent` / `ExtendedAttributeSpaces`
 
@@ -547,7 +578,7 @@ private:
 
 ### 非メンバ関数: inode_mode_of (`common/file_mode.hpp`)
 
-**説明**: UDF の許可ビットとファイル種別から`st_mode`を組み立てる (F-02 / F-16)。
+**説明**: UDF の許可ビットとファイル種別から`st_mode`を組み立てる (F-02 / F-16)。逆に、`st_mode`から Permissions 欄を組み立てる (F-31)。
 許可ビットは File Entry の Permissions 欄、ファイル種別は ICB Tag の File Type から得る。udf レイヤー（ツリー構築）と fs レイヤー
 （属性の組み立て）の双方が使うため common に置く。
 
@@ -556,10 +587,15 @@ private:
 | 関数 | 引数の意味 | 戻り値の意味 | 失敗時 |
 |---|---|---|---|
 | `inode_mode_of` | `kind`: ファイル種別（`kUnsupported`と列挙外の値では種別ビットを立てない）。`permissions`: File Entry の Permissions 欄（BP44）の値 | 種別ビットと許可9ビットだけを持つ`st_mode` | 全域関数であり失敗しない |
+| `udf_permissions_of` | `mode`: `st_mode` | Permissions 欄の値（F-31・F-33）。rwx 9 ビットは`mode`のとおり、Delete は所有者・グループ・その他のそれぞれの Write と同じ、ChAttr は所有者だけ立てる | 全域関数であり失敗しない |
 | `type_bits_of`（匿名名前空間） | `kind`: ファイル種別 | 対応する種別ビット（`S_IFDIR`等）。`kUnsupported`と列挙外の値は 0 | 失敗しない |
-| `mapped_bit`（匿名名前空間） | `permissions`: Permissions 欄の値。`udf_bit`: 見る UDF の許可ビット。`posix_bit`: 対応する POSIX の許可ビット | `udf_bit`が立っていれば`posix_bit`、立っていなければ 0 | 失敗しない |
+| `mapped_bit`（匿名名前空間） | `permissions`: 見る値。`udf_bit`: 見るビット。`posix_bit`: 立てるビット（2 つ以上でもよい） | `udf_bit`が立っていれば`posix_bit`、立っていなければ 0。`udf_permissions_of`は向きを逆にして使う | 失敗しない |
 
 **設計上の要点**:
+- **Delete と ChAttr は、対応する POSIX の許可が無いが記録する**。UDF は、Delete を Write に合わせて立てることを推奨し、
+  Windows はこの 2 つのビットに従うと定めている。どちらも 0 で記録したファイルとディレクトリを Windows の標準の UDF で見ると、
+  すべて読み取り専用の属性になった。ChAttr を所有者だけにするのは、UNIX では所有者だけが属性を変えられるためである
+- **`udf_permissions_of`は今の Permissions 欄を受け取らない**。新しく作るときと File Entry を書き直すときで、同じ`mode`なら同じ値にするためである
 - Alternate Permissionsをマッピングの対象にしない理由は`functional-design-udf-tree.md`
   「XattrMapper」を参照
 
@@ -574,6 +610,16 @@ struct MediaInfo {
     DiscStatus    status = DiscStatus::kOther;  // READ DISC INFORMATION (F-19)
     std::uint64_t total_blocks = 0;             // READ CAPACITY (F-05)
     bool          sequential_without_pow = false;  // BD-R SRM で POW 機能が current でない (F-19)
+    bool          has_pseudo_overwrite = false;    // BD-R SRM で POW 機能が current（SRM+POW）(F-22)
+};
+
+// ドライブが今のディスクへ書けるかと、Streaming または VNR (Verify Not Required) を指定した WRITE(12) を受け付けるか。
+// -o ro でないマウントで MountLifecycle が identify_write_features() で得て、classify_write_support() と
+// MetadataCommitter の書き方（DataWriteMode）を決めるのに使う
+struct WriteFeatures {
+    bool can_write = false;   // BD Write Feature が Current
+    bool can_stream = false;  // Real Time Streaming Feature が Current で、SW（Stream Writing）が 1 (F-36)
+    bool can_vnr = false;     // BD Write Feature が Current で、SVNR（Supports Verify Not Required）が 1 (F-36)
 };
 
 // VRS で記録したセクタ 1 件
@@ -603,8 +649,9 @@ struct VolumeLayout {
     std::vector<VolumeRecognitionEntry> volume_recognition;   // 走査した順 (F-11 の vrs 節)
     std::vector<AnchorRecord>           anchors;              // 探索順。先頭が主 (F-02)
     std::string                         volume_identifier;    // ラベル (同定には使わない: F-30)
-    std::vector<std::byte>              volume_set_identifier;// F-30 の主鍵。生 128 バイト
+    std::vector<std::byte>              volume_set_identifier;// 生 128 バイト
     EntityId                            implementation_id;    // F-24 / F-30 の判定に用いる
+    EntityId                            domain_id;            // LVD の Domain Identifier。classify_format() と書き込み禁止の判定に使う
     std::string                         logical_volume_identifier;  // LVD 由来
     std::vector<PartitionEntry>         partitions;
     LogicalBlockAddress                 file_set_location;
@@ -612,12 +659,28 @@ struct VolumeLayout {
     std::optional<SessionExtent>        session;              // 読んだセッション。セッションの一覧を持たない媒体では nullopt (F-02)
 };
 
+// Metadata Partition Map の中身
+struct MetadataPartitionMapPayload {
+    LogicalBlockAddress                metadata_file_icb;
+    LogicalBlockAddress                metadata_mirror_file_icb;
+    std::optional<LogicalBlockAddress> metadata_bitmap_file_icb;       // 無ければ nullopt
+    std::uint32_t                      allocation_unit_size = 0;       // 論理ブロック数
+    std::uint16_t                      alignment_unit_size = 0;        // 論理ブロック数
+    bool                               duplicate_metadata_flag = false;
+    std::optional<PartitionRef>        read_only_partition;            // Metadata Partition の中のファイルが中身を置いてよい read-only の partition
+};
+
 struct PartitionEntry {
     PartitionRef        reference_number = 0;
     PartitionMapKind    kind = PartitionMapKind::kPhysical;
     Lba                 starting_location = 0;   // Physical Partition の開始 LBA
     std::uint64_t       length_blocks = 0;
-    std::uint64_t       free_blocks = 0;         // LVID の Free Space Table の値。blurayfs-dump もこの値を出す
+    std::uint64_t       free_blocks = 0;         // LVID の Free Space Table の値。rurifs-dump もこの値を出す
+    std::optional<MetadataPartitionMapPayload> metadata_payload;  // kind が kMetadata のときだけ値を持つ
+    std::uint32_t       access_type = 0;         // Partition Map が指す Partition Descriptor の Access Type
+    bool                has_unallocated_space_table = false;   // Partition Header の Unallocated Space Table の長さが 0 でない
+    bool                has_unallocated_space_bitmap = false;  // Partition Header の Unallocated Space Bitmap の長さが 0 でない
+    std::uint32_t       unallocated_space_bitmap_block = 0;     // Unallocated Space Bitmap の partition の中の位置
 };
 
 // Free Space Table の値が「空きが不明」を表す値
@@ -633,6 +696,8 @@ struct FileSetInfo {
     std::string         logical_volume_identifier;  // FSD 側の値 (LVD 側とは別に持つ)
     std::string         file_set_identifier;
     std::uint32_t       file_set_number = 0;
+    EntityId            domain_id;             // FSD 側の Domain Identifier。Write-Protect の判定に使う
+    LogicalBlockAddress system_stream_directory_icb;  // (0, 0) なら System Stream Directory が無い
 };
 
 enum class PartitionMapKind : std::uint8_t {
@@ -656,10 +721,24 @@ struct FileSystemHandle {
     std::unique_ptr<SnapshotSource> tree_source;
     PartitionMapper                partitions;
     std::uint64_t                  medium_blocks;  // BlockCache::Config::medium_blocks の出どころ（既定値を置かない）
+    std::uint64_t                  drive_free_blocks;  // ドライブから得た空き。Free Space Table の値が不明な partition の空き。読み書きできる BD-R は TrackSpace の値
+    bool                           is_writable;    // 読み書きできるマウントにするか
+    // 読み書きできるマウントのときだけ持つ。空き領域（FreeSpace）は metadata_committer が持つ
+    std::unique_ptr<MetadataCommitter> metadata_committer;
+    std::unique_ptr<TreeWriter>        tree_writer;
+    // F-30。読み書きできるマウントでジャーナルを使えるときだけ journal を持つ
+    std::unique_ptr<FileCalls>         file_calls;     // journal_store と journal が使う
+    std::unique_ptr<JournalStore>      journal_store;
+    std::unique_ptr<Journal>           journal;
+    std::vector<Sequenced<ChangeRecord>> replay;      // 当てる変更のログのレコード（main が戻した後に空にする）
+    std::optional<JournalKey>          journal_key;   // main が始めるジャーナルの識別鍵
+    bool                               continues_journal;  // 当てたジャーナルに続けて書くか
+    std::uint64_t                      next_sequence; // 変更のログの次の通し番号
+    std::vector<DirectoryName>         second_names;  // 変更を当てた後に、解消したかを調べる名前（DirectoryTreeBuilder::second_names()）
 };
 
 // 要求 1 件の処理文脈。FUSE レイヤーが fuse_req_t から組み立て、
-// ファイルシステムレイヤーへ渡す。定義は include/blurayfs/fs/request_context.hpp
+// ファイルシステムレイヤーへ渡す。定義は include/rurifs/fs/request_context.hpp
 // に置く (この型を読むのは AttrPolicy と XattrView であり、FUSE レイヤーではない)。
 struct RequestContext {
     // fuse_req_ctx 由来 (リクエストごとに変わる)
@@ -697,7 +776,7 @@ struct RequestContext {
   値が意図しない既定のまま残る
 - `RequestContext` が存在するのは、**`fuse_req_t` をファイルシステムレイヤーへ
   漏らさない**ためである。下位レイヤーは libfuse の型を知らない
-- **置き場所はファイルシステムレイヤー** (`include/blurayfs/fs/request_context.hpp`)
+- **置き場所はファイルシステムレイヤー** (`include/rurifs/fs/request_context.hpp`)
   とする。この型を読むのは `AttrPolicy` と `XattrView` であり、FUSE レイヤーの
   ディレクトリへ置くと、ファイルシステムレイヤーが上位のヘッダを include することになる
 - リクエストごとに値として組み立てる。マウント全体で不変の部分は参照で持つ
@@ -706,7 +785,7 @@ struct RequestContext {
 
 ### Virtual Partition (VAT) と Sparable Partition の非サポート
 
-blurayfs は **Virtual Partition Map (Type 2, `*UDF Virtual Partition`) と Virtual Allocation Table、
+rurifs は **Virtual Partition Map (Type 2, `*UDF Virtual Partition`) と Virtual Allocation Table、
 Sparable Partition Map (Type 2, `*UDF Sparable Partition`) と Sparing Table をサポートしない**
 (PRD「スコープ外」、A-7・A-24)。論理ブロックの読み替え機構として実装するのは
 **Metadata Partition だけに限定する**。
@@ -718,11 +797,11 @@ Sparable Partition Map (Type 2, `*UDF Sparable Partition`) と Sparing Table を
 | `PartitionMapper` | `kVirtual`・`kSparable` に対する `to_physical()` の実装を**持たない**。VAT・Sparing Table を辿るコードパスが存在しない |
 | `VolumeProbe` | Partition Map の解析時に `*UDF Virtual Partition` / `*UDF Sparable Partition` を検出したら `kVirtual` / `kSparable` として記録し、走査は続ける（エラーにしない）。非対応の判定は `classify_format()` が `kVirtualPartition` / `kSparablePartition` として行う。Sparing Table は読まない |
 | `MountLifecycle` | `classify_format()` が上記を返すため、理由（`to_string(FormatSupport)`）付きの `kUnsupportedFormat` でマウントを失敗させる (F-04) |
-| `blurayfs-dump` | `--section=partition` で `kind: "virtual"` / `kind: "sparable"` および `"supported": false` を出力する。**解析は継続する**(利用者が非サポートを判別できるようにする) |
-| テスト | Virtual Partition Map・Sparable Partition Map を含むディスクイメージを生成し、(a) クラッシュしないこと (b) マウントが理由付きで失敗すること (c) `blurayfs-dump` が Partition Map を列挙できることを検証する |
+| `rurifs-dump` | `--section=partition` で `kind: "virtual"` / `kind: "sparable"` および `"supported": false` を出力する。**解析は継続する**(利用者が非サポートを判別できるようにする) |
+| テスト | Virtual Partition Map・Sparable Partition Map を含むディスクイメージを生成し、(a) クラッシュしないこと (b) マウントが理由付きで失敗すること (c) `rurifs-dump` が Partition Map を列挙できることを検証する |
 
 **非サポートとする根拠**: VAT は sequential recording のメディア (CD-R / DVD-R) で追記のたびに変化する
-ファイル構造を成立させるための機構である。blurayfs が対象とする BD-R では
+ファイル構造を成立させるための機構である。rurifs が対象とする BD-R では
 Pseudo OverWrite (POW) がこの役割を担うため、対象メディアで VAT が必須になる状況がない。
 VAT を実装すると、partition mapping に「マウント中に内容が変化しうる間接表」という
 第 3 の経路が加わり、F-20 のスナップショット設計と P1 の書き込み経路の双方に
@@ -762,6 +841,7 @@ erDiagram
         string name
         uint64 child_ino FK
         bool hidden
+        uint32 unique_id
     }
     FILE_EXTENT {
         uint64 ino FK

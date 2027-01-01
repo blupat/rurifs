@@ -1,4 +1,4 @@
-#include "blurayfs/device/scsi_optical_device.hpp"
+#include "rurifs/device/scsi_optical_device.hpp"
 
 #include <fcntl.h>
 #include <scsi/sg.h>
@@ -9,10 +9,10 @@
 #include <cerrno>
 #include <optional>
 
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/device/sense_data.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 // SG_IO の interface_id は 'S' 固定 (Linux sg ドライバの規約)。
@@ -202,4 +202,4 @@ Result<CommandOutcome> ScsiOpticalDevice::execute(std::span<const std::byte> cdb
                         .transferred = moved_bytes(requested, header.resid)};
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

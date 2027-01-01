@@ -1,8 +1,8 @@
-#include "blurayfs/block/recorded_range_map.hpp"
+#include "rurifs/block/recorded_range_map.hpp"
 
 #include <algorithm>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 RecordedTrack recorded_track_of(const TrackInformation& track) noexcept {
@@ -153,4 +153,4 @@ std::optional<Lba> RecordedRangeMap::last_recorded_address() const noexcept {
   return last_recorded_;
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

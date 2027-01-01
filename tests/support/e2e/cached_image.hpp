@@ -2,8 +2,8 @@
 //
 // `.cache/` は既にgitignore対象（clang-tidy / clangdのキャッシュ用）であり、
 // 新規のgitignoreエントリを追加せずに済む。
-#ifndef BLURAYFS_TESTS_SUPPORT_E2E_CACHED_IMAGE_HPP
-#define BLURAYFS_TESTS_SUPPORT_E2E_CACHED_IMAGE_HPP
+#ifndef RURIFS_TESTS_SUPPORT_E2E_CACHED_IMAGE_HPP
+#define RURIFS_TESTS_SUPPORT_E2E_CACHED_IMAGE_HPP
 
 #include <cstddef>
 #include <filesystem>
@@ -11,7 +11,7 @@
 #include <string_view>
 #include <vector>
 
-namespace blurayfs::e2e {
+namespace rurifs::e2e {
 
 // `.cache/e2e-images/<name>.<revision>.img` が存在しなければ `generator()` を
 // 呼んでバイト列を書き出す。存在すれば `generator()` を呼ばずに既存ファイルを
@@ -33,6 +33,6 @@ namespace blurayfs::e2e {
     std::string_view name, std::string_view revision,
     const std::function<std::vector<std::byte>()>& generator);
 
-}  // namespace blurayfs::e2e
+}  // namespace rurifs::e2e
 
-#endif  // BLURAYFS_TESTS_SUPPORT_E2E_CACHED_IMAGE_HPP
+#endif  // RURIFS_TESTS_SUPPORT_E2E_CACHED_IMAGE_HPP

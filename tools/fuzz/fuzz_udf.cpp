@@ -7,20 +7,20 @@
 #include <variant>
 #include <vector>
 
-#include "blurayfs/block/recorded_range_map.hpp"
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/device/device_io_lock.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/media_info.hpp"
-#include "blurayfs/udf/format_support.hpp"
-#include "blurayfs/udf/partition_mapper.hpp"
-#include "blurayfs/udf/tree_build_pipeline.hpp"
-#include "blurayfs/udf/volume_probe.hpp"
+#include "rurifs/block/recorded_range_map.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/device/device_io_lock.hpp"
+#include "rurifs/device/media_info.hpp"
+#include "rurifs/udf/format_support.hpp"
+#include "rurifs/udf/partition_mapper.hpp"
+#include "rurifs/udf/tree_build_pipeline.hpp"
+#include "rurifs/udf/volume_probe.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
 #include "support/image/udf_crc.hpp"
 
-using namespace blurayfs;
+using namespace rurifs;
 
 namespace {
 

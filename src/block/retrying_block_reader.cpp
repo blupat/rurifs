@@ -1,4 +1,4 @@
-#include "blurayfs/block/retrying_block_reader.hpp"
+#include "rurifs/block/retrying_block_reader.hpp"
 
 #include <optional>
 #include <source_location>
@@ -6,9 +6,9 @@
 #include <thread>
 #include <utility>
 
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/device/sense_data.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 std::string hex_byte(std::uint8_t value) {
@@ -92,4 +92,4 @@ Result<BlockReadOutcome> RetryingBlockReader::read(DeviceSession& session, Lba l
   }
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

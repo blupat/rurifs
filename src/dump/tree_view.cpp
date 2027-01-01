@@ -1,4 +1,4 @@
-#include "blurayfs/dump/tree_view.hpp"
+#include "rurifs/dump/tree_view.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -11,14 +11,14 @@
 #include <variant>
 #include <vector>
 
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/result.hpp"
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/fs/unrecorded_check.hpp"
-#include "blurayfs/udf/extended_attribute.hpp"
-#include "blurayfs/udf/xattr_mapper.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/result.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/fs/unrecorded_check.hpp"
+#include "rurifs/udf/extended_attribute.hpp"
+#include "rurifs/udf/xattr_mapper.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 namespace {
 
@@ -275,4 +275,4 @@ XattrDump build_xattr_dump(const MetadataTree& tree, Logger& logger) {
   return std::move(walk.dump);
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

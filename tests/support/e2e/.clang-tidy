@@ -3,7 +3,7 @@
 # 外す理由:
 #
 #   cppcoreguidelines-pro-type-vararg
-#     `MountedImage` / `run_blurayfs()` が `blurayfs` をサブプロセスとして
+#     `MountedImage` / `run_rurifs()` が `rurifs` をサブプロセスとして
 #     起動するため、POSIX の `::open` / `::execv` / `::execlp` が可変長引数
 #     として宣言されている（`src/device/.clang-tidy` と同じ理由）。
 InheritParentConfig: true

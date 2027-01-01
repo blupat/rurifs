@@ -1,8 +1,8 @@
-#include "blurayfs/common/parse_failure.hpp"
+#include "rurifs/common/parse_failure.hpp"
 
 #include <utility>
 
-namespace blurayfs {
+namespace rurifs {
 
 std::string_view to_string(FailureAction action) noexcept {
   switch (action) {
@@ -36,4 +36,4 @@ bool ParseFailureLog::empty() const noexcept { return total_ == 0; }
 
 bool ParseFailureLog::truncated() const noexcept { return total_ > entries_.size(); }
 
-}  // namespace blurayfs
+}  // namespace rurifs

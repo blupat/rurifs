@@ -1,8 +1,8 @@
-#include "blurayfs/udf/crc_ccitt.hpp"
+#include "rurifs/udf/crc_ccitt.hpp"
 
 #include <array>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::uint16_t kPolynomial = 0x1021;
@@ -50,4 +50,4 @@ std::uint16_t crc_ccitt(std::span<const std::byte> data) noexcept {
   return crc;
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

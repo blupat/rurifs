@@ -1,6 +1,6 @@
-#include "blurayfs/device/unit_attention_budget.hpp"
+#include "rurifs/device/unit_attention_budget.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 UnitAttentionBudget::UnitAttentionBudget(std::uint32_t limit) noexcept : limit_(limit) {}
 
@@ -14,4 +14,4 @@ bool UnitAttentionBudget::consume() noexcept {
 
 void UnitAttentionBudget::reset() noexcept { used_ = 0; }
 
-}  // namespace blurayfs
+}  // namespace rurifs

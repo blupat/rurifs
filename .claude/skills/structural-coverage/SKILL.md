@@ -74,18 +74,21 @@ MC/DC も Branch も持たないファイル（複合・単一とも `0/0`）は
   `clang++`、Cなら `clang` を使う。`-fcoverage-mcdc` はClangフロントエンドの機能であり
   C++固有ではないため、C専業プロジェクトでも同じ手順で計測できる。Clang以外を指定した
   場合は `run_coverage.sh` が構成前に検出して非ゼロ終了する。
+- LLVM のツール（`clang++`・`llvm-profdata`・`llvm-cov`・`clang-query`）は版の付かない名前で呼ぶ。
+  計装ビルドが書く計測データの形式は LLVM の版で変わるため、これらの名前がすべて同じ版を指すように
+  環境を整えておく（`update-alternatives` など）。コンパイラだけを環境変数で別の版にすると、集計が失敗しうる。
 - `jq` は不要。チェックスクリプトは `llvm-cov show` のテキスト出力を
   `parse_coverage.py` でパースし、`llvm-cov export --summary-only` のJSONを
   標準ライブラリ `json`（python3）で読む。
 - python3 と **PyYAML**（`pyyaml`）が必要。プロジェクト固有設定
   （`.structural-coverage-config.yaml`）の読み込みに使う。
-- 計装漏れ検知ゲートは **`clang-query-20`** と、計装ビルドディレクトリ直下の
-  **`compile_commands.json`** を使う。前者は `clang-tools-20` パッケージに含まれる。
+- 計装漏れ検知ゲートは **`clang-query`** と、計装ビルドディレクトリ直下の
+  **`compile_commands.json`** を使う。前者は `clang-tools-<版>` パッケージに含まれる。
   後者は CMake なら `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`（Ninja ジェネレータでは既定で有効）
   で生成される。
 - 通常ビルド（`build/`）と計装ビルド（`build-coverage/`）は独立したディレクトリで管理する。
-- 集計対象は単体テストの実行結果のみ（`build-coverage/profraw/unit/`）。統合テスト・E2Eテスト
-  のプロファイル（`build-coverage/profraw/other/`）は含めない。
+- 集計対象は単体テストの実行結果のみ（`build-coverage/profraw/unit/`）。`run_coverage.sh` は
+  統合テスト・E2Eテストを実行しない。
 - `tests/CMakeLists.txt` は `unit/`・`integration/`・`e2e/` それぞれ独立したCMakeLists.txtに
   `add_subdirectory` で委譲しており、ビルド成果物も `build-coverage/tests/unit/` ・
   `build-coverage/tests/integration/` に物理的に分かれる。同梱スクリプトはこの構成を前提に
@@ -115,7 +118,7 @@ MC/DC も Branch も持たないファイル（複合・単一とも `0/0`）は
 ## プロジェクト固有設定
 
 このスキルはプロジェクト非依存の処理（計装ビルド・計測・閾値判定のロジック）のみを持ち、
-プロジェクトごとに異なる入力（計測対象の範囲とクライテリア別の例外リスト）はプロジェクト
+プロジェクトごとに異なる入力（計測対象の範囲・除外するファイル・クライテリア別の例外リスト）はプロジェクト
 ルートの `.structural-coverage-config.yaml` 1ファイルにまとめる。`load_coverage_config.py` が
 プロジェクトルートからの相対パスでこのファイルを読み込み、無ければ既定値のみで動く
 （対象は `src/` と `include/`、例外なしで3クライテリアとも100%を無条件に要求）。
@@ -149,6 +152,22 @@ extensions: [c, cc, cpp, cxx, h, hpp, hxx]      # 既定値
 `show` 出力の解析結果に含まれないファイルがあれば、`check_structural_coverage.sh` は
 その時点でエラー終了する。**収集はされたが解析されない**ファイルはどのゲートにも
 掛からずカバレッジを過大評価するため、エラーにせず処理を続けることはしない。
+
+### 計測対象から外すファイル
+
+```yaml
+exclude:
+  - src/path/to/main.cpp
+```
+
+- 単体テストのバイナリに含まれないファイル（`main()` を持つ翻訳単位など）を、
+  計測対象から外す。外したファイルは RC・BC・MC/DC・functions・計装漏れ検知のどのゲートにも
+  掛からず、HTMLレポートにも現れない
+- 値: プロジェクトルートからの相対パス。完全一致で照合し、パターンは使えない
+- 存在しないパスはエラーにする。`exceptions` に同じパスがある場合もエラーにする
+- 単体テストのバイナリに含まれないファイルは `llvm-cov` の結果に現れず、AST 側だけが
+  `&&`/`||` を数えるため、計装漏れ検知ゲート（5b）が不一致になる。そのようなファイルは
+  `exclude` に載せる
 
 ### クライテリア別の例外リスト
 
@@ -194,14 +213,11 @@ exceptions:
    Bash('.claude/skills/structural-coverage/scripts/run_coverage.sh')
    ```
    第1引数でビルドディレクトリを変更できる（既定は `build-coverage`）。
-   コンパイラは環境変数で上書きする。
-   ```bash
-   Bash('COVERAGE_CXX_COMPILER=clang++-20 .claude/skills/structural-coverage/scripts/run_coverage.sh')
-   ```
+   C++ コンパイラは環境変数 `COVERAGE_CXX_COMPILER` で上書きできる（既定 `clang++`）。
    C専業プロジェクト、またはCとC++の両方を含むプロジェクトでは
    `COVERAGE_C_COMPILER` も設定する。
    ```bash
-   Bash('COVERAGE_C_COMPILER=clang-20 .claude/skills/structural-coverage/scripts/run_coverage.sh')
+   Bash('COVERAGE_C_COMPILER=clang .claude/skills/structural-coverage/scripts/run_coverage.sh')
    ```
    > `CMAKE_C_COMPILER` を既定で渡さないのは、Cを含まないプロジェクト
    > （`project(... LANGUAGES CXX)`）へ渡すとCMakeが「指定された変数が使われていない」
@@ -277,7 +293,7 @@ exceptions:
    複合条件のどの部分条件かを示す）。RC のギャップは HTMLレポートの詳細ページで
    赤く表示されるリージョンから特定する。
    ```bash
-   Bash('llvm-cov-20 show <テストバイナリ> -instr-profile=<profdata> --show-branches=count --show-mcdc <ソースファイル>')
+   Bash('llvm-cov show <テストバイナリ> -instr-profile=<profdata> --show-branches=count --show-mcdc <ソースファイル>')
    ```
 2. テストを追加したら手順1〜3を再実行し、100%達成を確認する。
 3. **到達不能なギャップであると個別に調査・立証できた場合のみ**、以下の手順で例外登録する。

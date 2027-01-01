@@ -1,4 +1,4 @@
-#include "blurayfs/dump/dump_cli.hpp"
+#include "rurifs/dump/dump_cli.hpp"
 
 #include <unistd.h>
 
@@ -20,31 +20,29 @@
 #include <variant>
 #include <vector>
 
-#include "blurayfs/block/recorded_range_map.hpp"
-#include "blurayfs/block/retrying_block_reader.hpp"
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/common/version.hpp"
-#include "blurayfs/device/device_io_lock.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/media_probe.hpp"
-#include "blurayfs/device/scsi_optical_device.hpp"
-#include "blurayfs/dump/descriptor_layout.hpp"
-#include "blurayfs/dump/json_reporter.hpp"
-#include "blurayfs/dump/text_reporter.hpp"
-#include "blurayfs/dump/tree_view.hpp"
-#include "blurayfs/fs/metadata_tree.hpp"
-#include "blurayfs/udf/allocation_descriptor_reader.hpp"
-#include "blurayfs/udf/directory_tree_builder.hpp"
-#include "blurayfs/udf/format_support.hpp"
-#include "blurayfs/udf/partition_mapper.hpp"
-#include "blurayfs/udf/tree_build_pipeline.hpp"
-#include "blurayfs/udf/volume_probe.hpp"
+#include "rurifs/block/recorded_range_map.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/common/version.hpp"
+#include "rurifs/device/device_io_lock.hpp"
+#include "rurifs/device/media_probe.hpp"
+#include "rurifs/dump/capacity.hpp"
+#include "rurifs/dump/descriptor_layout.hpp"
+#include "rurifs/dump/journal_report.hpp"
+#include "rurifs/dump/json_reporter.hpp"
+#include "rurifs/dump/text_reporter.hpp"
+#include "rurifs/dump/tree_view.hpp"
+#include "rurifs/fs/metadata_tree.hpp"
+#include "rurifs/udf/directory_tree_builder.hpp"
+#include "rurifs/udf/format_support.hpp"
+#include "rurifs/udf/partition_mapper.hpp"
+#include "rurifs/udf/tree_build_pipeline.hpp"
+#include "rurifs/udf/volume_probe.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 namespace {
 
@@ -60,6 +58,7 @@ namespace {
 struct ParseState {
   ParsedCommand command;
   bool has_target = false;
+  bool reads_disc = false;  // ディスクを読むときだけ意味を持つオプションがあった
   bool hexdump_requested = false;
   bool annotate_requested = false;
   std::optional<std::uint64_t> lba;
@@ -171,6 +170,14 @@ struct ParseState {
   return {};
 }
 
+[[nodiscard]] Result<void> handle_journal(ParseState& state, std::string_view value) {
+  if (value.empty()) {
+    return invalid_option("--journal requires a directory");
+  }
+  state.command.options.journal = std::string{value};
+  return {};
+}
+
 [[nodiscard]] Result<void> handle_help(ParseState& state, std::string_view /*value*/) {
   state.command.help_requested = true;
   return {};
@@ -185,22 +192,27 @@ struct OptionSpec {
   std::string_view name;
   bool takes_value;
   Result<void> (*handler)(ParseState&, std::string_view);
+  bool reads_disc;  // ディスクを読むときだけ意味を持つ（--journal= と併せない）
 };
 
-constexpr std::array<OptionSpec, 13> kOptions{{
-    {.name = "--format", .takes_value = true, .handler = handle_format},
-    {.name = "--section", .takes_value = true, .handler = handle_section},
-    {.name = "--path", .takes_value = true, .handler = handle_path},
-    {.name = "--lba", .takes_value = true, .handler = handle_lba},
-    {.name = "--count", .takes_value = true, .handler = handle_count},
-    {.name = "--session", .takes_value = true, .handler = handle_session},
-    {.name = "--hexdump", .takes_value = false, .handler = handle_hexdump},
-    {.name = "--annotate", .takes_value = false, .handler = handle_annotate},
-    {.name = "--no-exclusive", .takes_value = false, .handler = handle_no_exclusive},
-    {.name = "--help", .takes_value = false, .handler = handle_help},
-    {.name = "-h", .takes_value = false, .handler = handle_help},
-    {.name = "--version", .takes_value = false, .handler = handle_version},
-    {.name = "-V", .takes_value = false, .handler = handle_version},
+constexpr std::array<OptionSpec, 14> kOptions{{
+    {.name = "--journal", .takes_value = true, .handler = handle_journal, .reads_disc = false},
+    {.name = "--format", .takes_value = true, .handler = handle_format, .reads_disc = false},
+    {.name = "--section", .takes_value = true, .handler = handle_section, .reads_disc = true},
+    {.name = "--path", .takes_value = true, .handler = handle_path, .reads_disc = true},
+    {.name = "--lba", .takes_value = true, .handler = handle_lba, .reads_disc = true},
+    {.name = "--count", .takes_value = true, .handler = handle_count, .reads_disc = true},
+    {.name = "--session", .takes_value = true, .handler = handle_session, .reads_disc = true},
+    {.name = "--hexdump", .takes_value = false, .handler = handle_hexdump, .reads_disc = true},
+    {.name = "--annotate", .takes_value = false, .handler = handle_annotate, .reads_disc = true},
+    {.name = "--no-exclusive",
+     .takes_value = false,
+     .handler = handle_no_exclusive,
+     .reads_disc = true},
+    {.name = "--help", .takes_value = false, .handler = handle_help, .reads_disc = false},
+    {.name = "-h", .takes_value = false, .handler = handle_help, .reads_disc = false},
+    {.name = "--version", .takes_value = false, .handler = handle_version, .reads_disc = false},
+    {.name = "-V", .takes_value = false, .handler = handle_version, .reads_disc = false},
 }};
 
 [[nodiscard]] const OptionSpec* find_option(std::string_view name) noexcept {
@@ -229,6 +241,7 @@ constexpr std::array<OptionSpec, 13> kOptions{{
   if (spec.takes_value != has_value) {
     return invalid_option("malformed option: " + std::string{argument});
   }
+  state.reads_disc = state.reads_disc || spec.reads_disc;
   if (!has_value) {
     return spec.handler(state, std::string_view{});
   }
@@ -292,9 +305,20 @@ constexpr std::array<OptionSpec, 13> kOptions{{
   return invalid_option("--path requires --section=xattr or --section=tree");
 }
 
+// --journal= は --format のほかのオプションと対象を取らない
+[[nodiscard]] Result<void> finish_journal(const ParseState& state) {
+  if (state.has_target || state.reads_disc) {
+    return invalid_option("--journal can be combined only with --format");
+  }
+  return {};
+}
+
 [[nodiscard]] Result<void> finish(ParseState& state) {
   if (state.command.help_requested || state.command.version_requested) {
     return {};
+  }
+  if (state.command.options.journal.has_value()) {
+    return finish_journal(state);
   }
   if (!state.has_target) {
     return invalid_option("no target given");
@@ -380,16 +404,17 @@ void collect_session(DeviceIoLock& lock, const VolumeLayout& layout, DumpResult&
 constexpr std::uint64_t kDumpMetadataCacheBytes = std::uint64_t{256} * 1024 * 1024;
 
 [[nodiscard]] TreeBuildConfig dump_tree_build_config() {
-  return TreeBuildConfig{.retry = RetryingBlockReader::Config{},
-                         .limits = AllocationDescriptorReader::Limits{},
-                         .metadata_cache_bytes = kDumpMetadataCacheBytes};
+  return TreeBuildConfig{.metadata_cache_bytes = kDumpMetadataCacheBytes};
 }
 
 [[nodiscard]] bool wants_tree(Section section) noexcept {
   if (section == Section::kTree) {
     return true;
   }
-  return section == Section::kXattr;
+  if (section == Section::kXattr) {
+    return true;
+  }
+  return section == Section::kCapacity;
 }
 
 [[nodiscard]] bool wants_file_set(Section section) noexcept {
@@ -400,6 +425,48 @@ constexpr std::uint64_t kDumpMetadataCacheBytes = std::uint64_t{256} * 1024 * 10
     return true;
   }
   return section == Section::kSummary;
+}
+
+[[nodiscard]] Result<void> read_capacity_range(DeviceIoLock& lock, RecordedRangeMap& range,
+                                               DumpResult& result) {
+  DeviceSession session = lock.begin_session("capacity-range");
+  const Result<void> refreshed = range.refresh(session);
+  const Error* failure = refreshed.error_if_failed();
+  if (failure != nullptr) {
+    record_error(result.failures, "CapacityRange", *failure);
+    return *failure;
+  }
+  return {};
+}
+
+[[nodiscard]] Result<void> walk_file_tree(const DumpOptions& options, DeviceIoLock& lock,
+                                          const RecordedRangeMap& range, const MediaInfo& media,
+                                          const VolumeLayout& layout, Statistics& statistics,
+                                          Logger& logger, DumpResult& result) {
+  const bool capacity = options.section == Section::kCapacity;
+  if (capacity) {
+    if (media.type != MediaType::kBdR) {
+      return {};
+    }
+  }
+  std::optional<RecordedRangeMap> capacity_range;
+  if (capacity) {
+    MediaInfo with_tracks = media;
+    with_tracks.sequential_without_pow = true;
+    capacity_range.emplace(with_tracks);
+    const Result<void> read = read_capacity_range(lock, *capacity_range, result);
+    if (read.error_if_failed() != nullptr) {
+      return {};
+    }
+  }
+  const FileTreeInputs inputs{
+      .lock = lock,
+      .range = range,
+      .statistics = statistics,
+      .logger = logger,
+      .layout = layout,
+      .capacity_range = capacity_range.has_value() ? &*capacity_range : nullptr};
+  return collect_file_tree(inputs, options, result);
 }
 
 [[nodiscard]] Result<void> probe_volume(const DumpOptions& options, DeviceIoLock& lock,
@@ -460,12 +527,8 @@ constexpr std::uint64_t kDumpMetadataCacheBytes = std::uint64_t{256} * 1024 * 10
   if (!wants_file_set(options.section)) {
     return {};
   }
-  const FileTreeInputs inputs{.lock = lock,
-                              .range = range,
-                              .statistics = statistics,
-                              .logger = logger,
-                              .layout = *result.layout};
-  return collect_file_tree(inputs, options, result);
+  return walk_file_tree(options, lock, range, *identified, *result.layout, statistics, logger,
+                        result);
 }
 
 void annotate_blocks(const HexdumpRequest& request, DumpResult& result) {
@@ -531,8 +594,8 @@ void render(const DumpOptions& options, const DumpResult& result, std::ostream& 
   return kExitParseFailures;
 }
 
-[[nodiscard]] int analyse(const DumpOptions& options, TargetKind kind, OpticalDevice& device,
-                          std::ostream& out, std::ostream& err) {
+[[nodiscard]] int analyse(const DumpOptions& options, OpticalDevice& device, std::ostream& out,
+                          std::ostream& err) {
   Statistics statistics;
   Logger logger;
   DeviceIoLock lock(device, statistics, logger);
@@ -545,7 +608,7 @@ void render(const DumpOptions& options, const DumpResult& result, std::ostream& 
                     .files_referencing_unrecorded = std::nullopt,
                     .format_support = std::nullopt,
                     .xattr = std::nullopt,
-                    .target_kind = kind,
+                    .capacity = std::nullopt,
                     .failures = ParseFailureLog{kMaxRecordedFailures},
                     .statistics = StatisticsView{},
                     .hexdump = {},
@@ -554,7 +617,7 @@ void render(const DumpOptions& options, const DumpResult& result, std::ostream& 
   const Error* rejected = collected.error_if_failed();
   if (rejected != nullptr) {
     // 出力すべき対象が決まらなかった。区間を出せないため、解析結果は書き出さない。
-    err << "blurayfs-dump: " << to_string(rejected->code) << ": " << rejected->detail << '\n';
+    err << "rurifs-dump: " << to_string(rejected->code) << ": " << rejected->detail << '\n';
     return kExitFailure;
   }
   result.statistics = statistics.snapshot();
@@ -598,6 +661,14 @@ void store_tree(TreeView view, DumpResult& result) {
   }
   store_tree(build_tree_view(tree, partitions, known, *root, *options.path), result);
   return {};
+}
+
+void collect_capacity(const MetadataTree& tree, const PartitionMapper& partitions,
+                      const RecordedRangeMap* range, DumpResult& result) {
+  if (range == nullptr) {
+    return;
+  }
+  result.capacity = compute_capacity(tree, partitions, *range);
 }
 
 [[nodiscard]] Result<void> collect_xattr(const MetadataTree& tree, const DumpOptions& options,
@@ -657,12 +728,11 @@ Result<void> collect_file_tree(const FileTreeInputs& inputs, const DumpOptions& 
   if (options.section == Section::kXattr) {
     return collect_xattr(*tree, options, inputs.logger, result);
   }
+  if (options.section == Section::kCapacity) {
+    collect_capacity(*tree, partitions, inputs.capacity_range, result);
+    return {};
+  }
   return collect_tree(*tree, partitions, inputs.range, options, result);
-}
-
-bool is_block_device_path(const std::string& path) {
-  std::error_code code;
-  return std::filesystem::is_block_file(path, code);
 }
 
 bool should_colorize(Format format, bool tty, bool no_color) noexcept {
@@ -675,10 +745,7 @@ bool should_colorize(Format format, bool tty, bool no_color) noexcept {
   return !no_color;
 }
 
-DumpCli::DumpCli(SystemCalls& calls) noexcept : DumpCli(calls, &is_block_device_path) {}
-
-DumpCli::DumpCli(SystemCalls& calls, DeviceDetector detect_device) noexcept
-    : calls_(calls), detect_device_(detect_device) {}
+DumpCli::DumpCli(DeviceOpener& opener) noexcept : opener_(opener) {}
 
 Result<ParsedCommand> DumpCli::parse(int argc, const char* const* argv) {
   ParseState state;
@@ -700,12 +767,13 @@ Result<ParsedCommand> DumpCli::parse(int argc, const char* const* argv) {
 }
 
 void DumpCli::write_usage(std::ostream& out) {
-  out << "usage: blurayfs-dump [options] <device-or-image>\n"
-         "       blurayfs-dump -h | --help | -V | --version\n"
+  out << "usage: rurifs-dump [options] <device>\n"
+         "       rurifs-dump [--format=<name>] --journal=<directory>\n"
+         "       rurifs-dump -h | --help | -V | --version\n"
          "\n"
          "options:\n"
          "  --section=<name>  vrs | anchor | vds | partition | fileset | tree\n"
-         "                    | xattr | summary (default: summary)\n"
+         "                    | xattr | capacity | summary (default: summary)\n"
          "  --path=<path>     limit tree or xattr to one absolute path\n"
          "  --format=<name>   text | json (default: text)\n"
          "  --hexdump         dump raw blocks instead of parsing\n"
@@ -713,8 +781,10 @@ void DumpCli::write_usage(std::ostream& out) {
          "  --count=<number>  number of logical blocks to dump (default: 1)\n"
          "  --annotate        with --hexdump, show each field of the descriptors\n"
          "  --session=<n>     read the volume of this session\n"
-         "                    (default: the session blurayfs mounts)\n"
+         "                    (default: the session rurifs mounts)\n"
          "  --no-exclusive    do not open the device exclusively\n"
+         "  --journal=<dir>   list the records of a host journal directory\n"
+         "                    (without the written data) instead of reading a disc\n"
          "  -h, --help        show this message\n"
          "  -V, --version     show the version\n"
          "\n"
@@ -725,41 +795,20 @@ void DumpCli::write_usage(std::ostream& out) {
          "  3  the target was read, but some descriptors could not be parsed\n";
 }
 
-void DumpCli::write_version(std::ostream& out) { out << "blurayfs-dump " << kVersion << '\n'; }
-
-Result<std::unique_ptr<OpticalDevice>> DumpCli::open_device(const DumpOptions& options) {
-  auto device = std::make_unique<ScsiOpticalDevice>(calls_);
-  const Result<void> opened = device->open(options.target, options.exclusive);
-  const Error* failure = opened.error_if_failed();
-  if (failure != nullptr) {
-    return *failure;
-  }
-  return std::unique_ptr<OpticalDevice>{std::move(device)};
-}
-
-Result<std::unique_ptr<OpticalDevice>> DumpCli::open_target(const DumpOptions& options,
-                                                            TargetKind kind) {
-  if (kind == TargetKind::kDevice) {
-    return open_device(options);
-  }
-  Result<std::vector<std::byte>> image = load_image_file(options.target);
-  std::vector<std::byte>* loaded = image.value_or_null();
-  if (loaded == nullptr) {
-    return *image.error_if_failed();
-  }
-  return std::unique_ptr<OpticalDevice>{std::make_unique<ImageOpticalDevice>(std::move(*loaded))};
-}
+void DumpCli::write_version(std::ostream& out) { out << "rurifs-dump " << kVersion << '\n'; }
 
 int DumpCli::run(const DumpOptions& options, std::ostream& out, std::ostream& err) {
-  const TargetKind kind = detect_device_(options.target) ? TargetKind::kDevice : TargetKind::kImage;
-  Result<std::unique_ptr<OpticalDevice>> device = open_target(options, kind);
+  if (options.journal.has_value()) {
+    return report_journal(*options.journal, options.format, out, err);
+  }
+  Result<std::unique_ptr<OpticalDevice>> device = opener_.open(options.target, options.exclusive);
   std::unique_ptr<OpticalDevice>* opened = device.value_or_null();
   if (opened == nullptr) {
     const Error& error = *device.error_if_failed();
-    err << "blurayfs-dump: " << to_string(error.code) << ": " << error.detail << '\n';
+    err << "rurifs-dump: " << to_string(error.code) << ": " << error.detail << '\n';
     return kExitFailure;
   }
-  return analyse(options, kind, **opened, out, err);
+  return analyse(options, **opened, out, err);
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

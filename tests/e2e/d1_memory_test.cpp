@@ -14,7 +14,7 @@
 #include "support/image/icb_builder.hpp"
 #include "support/image/image_builder.hpp"
 
-namespace blurayfs::e2e {
+namespace rurifs::e2e {
 namespace {
 
 // メタデータ常駐メモリ判定用の分岐数・階層数。18^4 = 104,976 ファイル。
@@ -106,7 +106,8 @@ TEST(D1MemoryTest, MeasuresResidentMemoryPerFile) {
   const std::uint64_t rss_delta_kib =
       (large_rss_kib > baseline_rss_kib) ? (large_rss_kib - baseline_rss_kib) : 0;
 
-  // `--image` 経路では `ImageOpticalDevice` がイメージ全体をメモリへ読み込むため
+  // 仮想ディスク（`ImageDeviceOpener`）では `ImageOpticalDevice`
+  // がイメージ全体をメモリへ読み込むため
   // (`load_image_file()`)、RSS増分にはイメージ自体のバイト数の差分も含まれる。
   // 木の寄与だけを見るには、これを差し引く必要がある。
   const std::uintmax_t baseline_image_bytes = std::filesystem::file_size(baseline_image_path);
@@ -146,4 +147,4 @@ TEST(D1MemoryTest, MeasuresResidentMemoryPerFile) {
 }
 
 }  // namespace
-}  // namespace blurayfs::e2e
+}  // namespace rurifs::e2e

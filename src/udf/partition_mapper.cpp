@@ -1,4 +1,4 @@
-#include "blurayfs/udf/partition_mapper.hpp"
+#include "rurifs/udf/partition_mapper.hpp"
 
 #include <algorithm>
 #include <array>
@@ -9,11 +9,12 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/udf/allocation_descriptor_reader.hpp"
-#include "blurayfs/udf/descriptor.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/udf/allocation_descriptor_reader.hpp"
+#include "rurifs/udf/descriptor.hpp"
+#include "rurifs/udf/reclaim_candidates.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 // --- MetadataPartition -----------------------------------------------------
 
@@ -68,6 +69,15 @@ const PartitionEntry* PartitionMapper::find(PartitionRef reference_number) const
   return &(*found);
 }
 
+void PartitionMapper::set_reference_filter(ReferenceFilter* filter) noexcept { filter_ = filter; }
+
+void PartitionMapper::mark_referenced(const LogicalBlockAddress& first,
+                                      std::uint32_t block_count) const {
+  if (filter_ != nullptr) {
+    filter_->mark(first, block_count);
+  }
+}
+
 Result<Lba> PartitionMapper::resolve_physical(const LogicalBlockAddress& addr) const {
   const PartitionEntry* entry = find(addr.partition_reference_number);
   if (entry == nullptr) {
@@ -88,6 +98,7 @@ Result<Lba> PartitionMapper::resolve_physical(const LogicalBlockAddress& addr) c
                  .lba = std::nullopt,
                  .detail = "logical block number exceeds partition length"};
   }
+  mark_referenced(addr, 1);
   return entry->starting_location + addr.logical_block_number;
 }
 
@@ -110,6 +121,7 @@ Result<Lba> PartitionMapper::to_physical(const LogicalBlockAddress& addr) const 
                      .lba = std::nullopt,
                      .detail = "metadata partition is not resolved yet"};
       }
+      mark_referenced(addr, 1);
       return metadata_partition_->to_physical(addr.logical_block_number);
     case PartitionMapKind::kSparable:
     case PartitionMapKind::kVirtual:
@@ -123,6 +135,25 @@ Result<Lba> PartitionMapper::to_physical(const LogicalBlockAddress& addr) const 
                .sense = std::nullopt,
                .lba = std::nullopt,
                .detail = "unrecognized partition map kind"};
+}
+
+Result<std::vector<PhysicalExtent>> PartitionMapper::physical_extents(
+    const LogicalBlockAddress& addr, std::uint64_t block_count) const {
+  std::vector<PhysicalExtent> extents;
+  LogicalBlockAddress block = addr;
+  for (std::uint64_t index = 0; index < block_count; ++index) {
+    block.logical_block_number = addr.logical_block_number + static_cast<std::uint32_t>(index);
+    const Result<Lba> physical = to_physical(block);
+    const Lba* lba = physical.value_or_null();
+    if (lba == nullptr) {
+      return *physical.error_if_failed();
+    }
+    if (extents.empty() || extents.back().start_lba + extents.back().block_count != *lba) {
+      extents.push_back(PhysicalExtent{.start_lba = *lba, .block_count = 0});
+    }
+    ++extents.back().block_count;
+  }
+  return extents;
 }
 
 std::span<const PartitionEntry> PartitionMapper::entries() const noexcept { return partitions_; }
@@ -272,10 +303,6 @@ Result<void> PartitionMapper::resolve_metadata(MetadataPrefetcher& prefetcher,
       resolve_partition_file_runs(payload.metadata_file_icb, *this, prefetcher, reader, failures,
                                   kMetadataFilePath);
   if (auto* metadata_runs = metadata_runs_result.value_or_null(); metadata_runs != nullptr) {
-    // Metadata File 側が解決できた。Metadata Mirror File はここでは読まない。
-    // 読んでも使う経路が無く、Metadata File と同じ大きさの I/O が 1 回増えるだけに
-    // なるためである (Mirror File は Metadata File 側が解決できなかったときの
-    // 代わりとしてのみ使う。下の分岐を参照)。
     metadata_partition_.emplace(std::move(*metadata_runs));
     return {};
   }
@@ -302,7 +329,16 @@ Result<void> PartitionMapper::resolve_metadata(MetadataPrefetcher& prefetcher,
                                .path = std::string(kMetadataFilePath),
                                .detail = std::move(detail)});
   metadata_partition_.emplace(std::move(*mirror_runs));
+  is_using_mirror_ = true;
   return {};
 }
 
-}  // namespace blurayfs
+bool PartitionMapper::is_using_mirror() const noexcept { return is_using_mirror_; }
+
+Result<std::vector<MetadataPartition::PhysicalRun>> PartitionMapper::resolve_file_runs(
+    const LogicalBlockAddress& icb_addr, MetadataPrefetcher& prefetcher,
+    AllocationDescriptorReader& reader, ParseFailureLog& failures, std::string_view path) const {
+  return resolve_partition_file_runs(icb_addr, *this, prefetcher, reader, failures, path);
+}
+
+}  // namespace rurifs

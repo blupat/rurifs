@@ -45,3 +45,7 @@ unversioned/
 
 # Steering files
 .steering/**/start_time.txt
+
+# VS Code settings
+.vscode/*
+!.vscode/settings.json

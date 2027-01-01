@@ -1,9 +1,9 @@
-#include "blurayfs/common/result.hpp"
+#include "rurifs/common/result.hpp"
 
 #include <type_traits>
 #include <utility>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 static_assert(std::is_nothrow_move_constructible_v<Error>,
@@ -41,4 +41,4 @@ static_assert(!ErrorIfFailedOnConstRvalue<Result<void>>, "const 右辺値に err
 static_assert(ErrorIfFailedOnLvalue<Result<void>>, "左辺値には error_if_failed() がある");
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

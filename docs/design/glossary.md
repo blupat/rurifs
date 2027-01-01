@@ -1,6 +1,6 @@
 # プロジェクト用語集 (Glossary)
 
-本書は blurayfs のドキュメントとコードで使う**用語の綴りと意味を一意に固定する**。
+本書は rurifs のドキュメントとコードで使う**用語の綴りと意味を一意に固定する**。
 
 ## 本書の役割
 
@@ -56,13 +56,13 @@
 訳語を読んだ人が元の語を思い浮かべられず、意味が通らなくなることも避ける。
 
 **例外として、規格の内容を説明しない文脈に限り**、次の表の訳語を使ってよい
-（量や単位を述べる、blurayfs の処理を説明するなど）。規格の構造や手順を説明する文脈では英語で書く。
+（量や単位を述べる、rurifs の処理を説明するなど）。規格の構造や手順を説明する文脈では英語で書く。
 
 | 訳語 | 原語 | 使ってよい文脈の例 |
 |------|------|---------|
 | 論理ブロック / 物理ブロック | logical / physical block | 「論理ブロック数」「論理ブロック単位で読む」。規格の欄名は英語（`Logical Block Number`） |
 | 論理ボリューム | logical volume | 一般名詞として「論理ボリュームを 1 つ持つディスク」 |
-| 未記録領域 / 記録済み範囲 | unrecorded / recorded | blurayfs の `RecordedRangeMap` が扱う範囲を述べるとき |
+| 未記録領域 / 記録済み範囲 | unrecorded / recorded | rurifs の `RecordedRangeMap` が扱う範囲を述べるとき |
 
 判断に迷ったら**英語を選ぶ**。英語で書いて意味が通らないことはないが、
 訳語を使うと同じものに 2 つ目の名前を与えてしまう。
@@ -98,13 +98,18 @@
 | **BDXL** | 3 層 (TL) / 4 層 (QL) の大容量 Blu-ray | QL 相当（4 GiB を超えるバイトオフセット）をイメージ生成器で再現する。**LBA は 32 bit に収まる**（128 GB で約 6,250 万） |
 | **セクタ** | 光ディスクの物理的な最小読み出し単位。Blu-ray では 2048 バイト | LBA が指す単位 |
 | **ECC ブロック** | ドライブが誤り訂正を行う単位。Blu-ray では 32 セクタ = 64 KiB | `kLogicalBlocksPerEccBlock`。記録済み範囲の境界と転送単位はこの倍数に揃える (F-19 / A-11) |
-| **未記録領域** | まだ何も書かれていない領域。読み出したときの応答は媒体とドライブで異なる（Blank Check・5/21/00・ゼロ） | 既定ではエラー (`EIO`)。`-o ignore_unrecorded` でゼロ埋め (F-13) |
+| **クラスタ** | BD-R / BD-RE の記録の単位。32 論理ブロックで、ECC ブロックと同じ大きさ | 論理フォーマットの配置と`RESERVE TRACK`の位置の単位 |
+| **未記録領域** | まだ何も書かれていない領域。読み出したときの応答は媒体とドライブで異なる（Blank Check・5/21/00・ゼロ） | ファイルの内容の読み出しではエラー (`EIO`) にし、メタデータの一括読み込みではゼロ埋めして続ける (F-02 / F-13 / F-19) |
 | **記録済み範囲** | ドライブが「書かれている」と報告する LBA の範囲 | `RecordedRangeMap` が保持し、未記録領域への読み出しを未然に防ぐ。切り取るのは SRM-POW の BD-R だけで、トラックごとに持つ。それ以外の媒体は全域を記録済みとする (F-19) |
 | **セッション / トラック** | 記録の単位。追記により複数持ちうる。最後のセッション以外と、State of Last Session が Complete の最後のセッションを**クローズドセッション**、それ以外（記録の途中）を**オープンセッション**と呼ぶ | `READ DISC INFORMATION` / `READ TRACK INFORMATION` で範囲を得る。SRM-POW の BD-R では `RecordedRangeMap::sessions()` がセッションごとの開始位置・終わり・クローズしたかを持つ (F-02) |
 | **LRA** | Last Recorded Address。トラック内で最後に記録された LBA | `RecordedRangeMap` が ECC ブロック境界へ切り上げて、そのトラックの記録済み範囲の終わりとする。有効かどうかは LRA_V ビットが示す |
 | **NWA** | Next Writable Address。次に書き込める LBA | LRA が無効なときの代替。有効かどうかは NWA_V ビットが示す。どちらも無効ならトラック全域を記録済みとして扱う (F-19) |
-| **Pseudo Overwrite** | BD-R で上書きを模倣する仕組み。UDF 2.60 が規定 | 上書きの結果を読むための特別な処理は持たない。POW 機能が current かどうかは、記録済み範囲を切り取るか（SRM-POW か）の判定にだけ使う |
-| **SRM-POW / SRM+POW** | BD-R の Sequential Recording Mode で、Pseudo Overwrite 機能が current でないもの / current のもの | SRM-POW だけが未記録領域を読むと Blank Check などを返しうる。`MediaInfo::sequential_without_pow` が SRM-POW を表す (F-19) |
+| **Pseudo Overwrite** | BD-R で上書きを模倣する仕組み。UDF 2.60 が規定 | 上書きの結果を読むための特別な処理は持たない。POW 機能が current かどうかは、記録済み範囲を切り取るか（SRM-POW か）の判定と、rurifs が記録できるか（SRM+POW か）の判定と、`rurifs-format` の拒否に使う |
+| **SRM-POW / SRM+POW** | BD-R の Sequential Recording Mode で、Pseudo Overwrite 機能が current でないもの / current のもの | SRM-POW だけが未記録領域を読むと Blank Check などを返しうる。`MediaInfo::sequential_without_pow` が SRM-POW を表し (F-19)、`has_pseudo_overwrite` が SRM+POW を表す。POW 機能の問い合わせに失敗した BD-R SRM は SRM+POW とみなさない |
+| **RRM** | Random Recording Mode。BD-R の記録モードの 1 つで、決まった順番によらず記録できる | 対応しない。検出したときは、RRM 固有の処理を持たずに読み出し、記録はしない |
+| **物理フォーマット** | ドライブへ `FORMAT UNIT` を発行して、媒体を記録できる状態にすること。BD-R は Format Sub-type で記録モードを決める（00b が SRM+POW）。BD-RE は物理フォーマットするまで読み書きできない | `rurifs-format` の最初の段階。`DeviceSession::format_unit()` が発行し、完了までに数分から数十分かかる |
+| **論理フォーマット** | 物理フォーマットした媒体へ `WRITE(12)` で UDF のボリューム構造とファイル構造を記録し、空のファイルシステムにすること | `rurifs-format` の 2 番目の段階（`LogicalFormatter`）。BD-R では未記録の位置を NWA の順に書くだけで、記録済みの位置への上書きは起きない |
+| **再フォーマット** | BD-RE を `--force` で、物理フォーマットからやり直して論理フォーマットを行うこと。BD-R は対象にしない。物理フォーマットだけがされている BD-R に `--force` で論理フォーマットのみを行う処理は、再フォーマットと呼ばない | PRD F-24 の「再フォーマットは BD-RE のみを対象とする」の項。行う段階は媒体の状態で決まる（`functional-design-format.md`「判定と実行」） |
 
 ---
 
@@ -120,7 +125,7 @@ UDF は ECMA-167 を土台に OSTA が定めた実装規約である。
 | **Volume Recognition Sequence** | ボリュームの基準 S から 16 セクタ目に始まる、規格の存在を示す一連の descriptor。S はセッションの区切りを持たない媒体では 0、SRM-POW の BD-R では読むセッションの開始位置 | `VolumeProbe` が最初に読む |
 | **AVDP** | Anchor Volume Descriptor Pointer。ボリューム構造の入口。セクタ S+256 / N-256 / N（S はボリュームの基準、N はボリュームの最終セクタ）のいずれかに置かれる。オープンセッションは N-256 / N に置かず、S+256 か S+512 に 1 つだけ置く | `VolumeProbe` が候補を順に試し、全滅ならそのボリュームを読まない (F-02) |
 | **VDS** | Volume Descriptor Sequence。ボリュームを記述する descriptor の列 | `VolumeProbe` が走査する |
-| **PVD** | Primary Volume Descriptor。ボリューム識別子とボリューム集合識別子を持つ | ディスクの同定 (F-30) の主鍵はここの Volume Set Identifier |
+| **PVD** | Primary Volume Descriptor。ボリューム識別子とボリューム集合識別子を持つ | `rurifs-format` が書く。rurifs が論理フォーマットしたディスクかの判定に Implementation Identifier を使う (F-24) |
 | **IUVD** | Implementation Use Volume Descriptor。実装依存の情報を載せる descriptor | Logical Volume Identifier の別経路。M1 では受理して記録するのみ |
 | **LVD** | Logical Volume Descriptor。論理ボリュームと partition mapping の定義 | partition mapping の解釈の起点 |
 | **LVID** | Logical Volume Integrity Descriptor。ボリュームの整合性状態（open / close）、ファイル数、UDF リビジョンを持つ | `LvidState`。LVD の Integrity Sequence Extent から読む |
@@ -133,6 +138,7 @@ UDF は ECMA-167 を土台に OSTA が定めた実装規約である。
 | **ICB** | Information Control Block。ファイル / ディレクトリの実体情報を持つ構造の総称 | `IcbEntry`。**循環を検出して打ち切る** |
 | **FE / EFE** | File Entry / Extended File Entry。ICB の中身。属性と Allocation Descriptor を持つ | UDF 2.50 以降は EFE が主 |
 | **FID** | File Identifier Descriptor。ディレクトリ内の 1 エントリ。名前と、指す ICB の位置を持つ | `DirectoryTreeBuilder` が読み、名前は親の FID 側にある（`Node` は自分の名前を持たない） |
+| **UniqueID** | File Entry / Extended File Entry が持つ 64 ビットの番号。ファイル・ディレクトリを作るたびに LVID の Next UniqueID から振られ、再利用されない（異常終了の後を除く。functional-design-algorithms.md）。ルートは 0。FID は下位 32 ビットを ICB の `long_ad` に持つ（UDF Unique ID） | inode 番号の元（`InodeAllocator`）。規則に合わない値は解析の失敗として記録する |
 | **ハードリンク** | 同一の ICB を複数の FID が指す状態 | ファイルでは構築済みのノードを再利用し、同じ inode 番号を与える (F-02 / F-09)。UDF が禁じるディレクトリのハードリンクは、2 つ目以降の名前を解析失敗として除く |
 | **Path Component** | シンボリックリンクのリンク先を表す構造。種別・圧縮 ID・名前からなる要素の列でパスを表す | `decode_pathname()` が `/` 区切りの文字列へ戻す。**Component Type 1（規格外のルート指定）は復元しない**。復元できなかったリンクは木に残すが `readlink()` は `kBrokenSymlink` を返す |
 | **immediate allocation / embedded data** | immediate allocation はファイル本体を ICB の中に直接置く割付けの形式（ICB Flags の下位 3 bit が 3）。embedded data はそうして置かれたデータ（どちらも UDF の語） | Allocation Descriptor が無いため `AllocationDescriptorReader::resolve()` を呼ばない。全体が記録済みの 1 エクステントとして扱う |
@@ -165,17 +171,21 @@ UDF は ECMA-167 を土台に OSTA が定めた実装規約である。
 | **`ioctl(SG_IO)`** | Linux から SCSI コマンドを直接発行するインターフェース | `ScsiOpticalDevice` の唯一の発行手段 |
 | **CDB** | Command Descriptor Block。SCSI コマンドのバイト列 | `DeviceSession` が組み立てる |
 | **READ(10)** | データ読み出しコマンド (`28h`)。LBA 32 bit、転送長 16 bit、論理ブロック単位 | 唯一のデータ読み出し経路。発行のたびに `commands_issued` を加算する。`READ(12)` (`A8h`) を使わない理由は architecture の A-10 |
+| **WRITE(12)** | データ書き込みコマンド (`AAh`)。LBA 32 bit、転送長 32 bit、論理ブロック単位 | `DeviceSession::write12()`。1 コマンドの転送量は `max_transfer_blocks()` までとする (A-11)。ファイルデータは、ドライブが対応していて `-o verify_data` でなければ、BD-RE は Streaming を 1 にして（`write12_streaming()`）、BD-R は VNR を 1 にして（`write12_vnr()`）書き、ドライブの書き込み後ベリファイを省く（F-36） |
+| **VNR / SVNR** | VNR は Verify Not Required。BD-R の書き込み後ベリファイを省くよう `WRITE(12)` で指定するビット。SVNR は Supports Verify Not Required。ドライブが VNR に対応することを示す BD Write Feature のビット | `write12_vnr()` が VNR を立てる。`identify_write_features()` が SVNR を `WriteFeatures::can_vnr` に読む (F-36) |
+| **SYNCHRONIZE CACHE** | ドライブの内蔵バッファに溜まったデータをメディアへ記録させるコマンド (`35h`) | `DeviceSession::synchronize_cache()`。`WRITE(12)` の完了をメディアへの記録の完了とみなさず、`synchronize_cache()` の成功で確定とする。コマンドが完了しても、前に書いたものが失われたと分かっていれば失敗を返す (F-25) |
+| **RESERVE TRACK** | トラックを指定の LBA で 2 つに分けるコマンド (`53h`) | `DeviceSession::reserve_track()`。BD-R の論理フォーマットと、`TrackSpace` がトラックを分割するときに発行する |
 | **実効転送単位** | 1 コマンドで転送できる量の上限。CDB の転送長ではなく**カーネルのブロック層が決める** | `Statistics::transfer_bytes`。上限超過の要求は分割されず失敗する（errno は環境により異なり、値で分岐しない）ため、発行前に分割する (A-11)。実測例は 128 論理ブロック = 256 KiB |
-| **GET CONFIGURATION** | ドライブとメディアの機能を問い合わせるコマンド (`46h`) | `identify_media` が Current Profile を得るために発行する (F-05) |
+| **GET CONFIGURATION** | ドライブとメディアの機能を問い合わせるコマンド (`46h`) | `identify_media` が Current Profile を得るために発行する (F-05)。`-o ro` でないマウントでは、`identify_write_features()` が BD Write Feature の Current と SVNR、Real Time Streaming Feature の Current も問い合わせる (F-36) |
 | **Current Profile** | GET CONFIGURATION が返す、現在装填されているメディアの種別コード（BD-ROM `0040h` / BD-R `0041h` / BD-RE `0043h` 等） | `MediaType` へマッピングする。CD・DVD・HD DVD・Removable disk・MO を示す Profile は対応外の媒体として、ボリュームを読まずにマウントを失敗させる。それ以外の Blu-ray でない値は `kUnknown` とし、マウントは止めない |
-| **READ DISC INFORMATION** | ディスク全体の状態を問い合わせるコマンド (`51h`) | `DiscStatus`（空 / 追記可能 / ファイナライズ済み）と、最後のセッションがクローズしたか（State of Last Session）の取得元 |
-| **READ TRACK INFORMATION** | トラックの位置と記録状況を問い合わせるコマンド (`52h`) | NWA / LRA とセッション番号の取得元。`RecordedRangeMap::refresh()` が発行する。Free Space Table の値が FFFFFFFFh の partition の空き（Free Blocks）の取得元でもあり、`count_free_blocks()` が発行する。`blurayfs-dump` の `summary` は、セッションの一覧を持たない媒体で読んだセッションを示すためにトラック 1 を問い合わせる |
-| **READ DISC STRUCTURE** | メディアの構造情報を問い合わせるコマンド (`ADh`) | P0 では発行しない。P1 の F-30 で BCA の取得に使うかを検討している（I-16） |
-| **層数 (Layer Count)** | 記録層の数。BD は 1 層 / 2 層、BDXL は 3 層 (TL) / 4 層 (QL) | **blurayfs は取得しない**。容量は READ CAPACITY から取り、読み出しの位置も LBA だけで決めるため、層数に依存しない (F-05) |
+| **READ DISC INFORMATION** | ディスク全体の状態を問い合わせるコマンド (`51h`) | `DiscStatus`（空 / 追記可能 / Finalized）と、最後のセッションがクローズしたか（State of Last Session）の取得元。Finalized の BD-R には記録しない (F-22)。フォーマットした BD-RE は、記録できるディスクでも Finalized になる |
+| **READ TRACK INFORMATION** | トラックの位置と記録状況を問い合わせるコマンド (`52h`) | NWA / LRA とセッション番号の取得元。`RecordedRangeMap::refresh()` が発行する。Free Space Table の値が FFFFFFFFh の partition の空き（Free Blocks）の取得元でもあり、`count_free_blocks()` が発行する。BD-R の書き込みでは、`TrackSpace` が全トラックの NWA と Free Blocks を得るために発行する。`rurifs-dump` の `summary` は、セッションの一覧を持たない媒体で読んだセッションを示すためにトラック 1 を問い合わせる |
+| **層数 (Layer Count)** | 記録層の数。BD は 1 層 / 2 層、BDXL は 3 層 (TL) / 4 層 (QL) | **rurifs は取得しない**。容量は READ CAPACITY から取り、読み出しの位置も LBA だけで決めるため、層数に依存しない (F-05) |
 | **Sense Data** | コマンド失敗時にドライブが返す詳細。SK / ASC / ASCQ の 3 段 | `SenseData`。`Error` に添えて上位へ運ぶ |
+| **Deferred Error** | 前のコマンドのエラーを、後のコマンドへの応答で報告するもの（応答コード 71h）。`WRITE(12)`に`GOOD`を返した後の記録の失敗などで返る。返したコマンドは処理されていない | `SenseData::is_deferred`。`DeviceSession`が返したコマンドを出し直し、書いたものが失われたことを次の`synchronize_cache()`の失敗として返す（`CachedWrites`） |
 | **Blank Check** | 未記録領域を読んだときのセンス (`SK/ASC/ASCQ = 08/00/00`) | **エラーではなく状態**として扱う。マッピングの判断を 1 箇所に閉じ込める |
 | **Unit Attention** | メディア交換などドライブ側の状態変化を通知するセンス (`SK=06h`) | 再試行するが、`UnitAttentionBudget` で回数を制限する。イジェクト抑止の後の 28h（メディアが変わった可能性）は再試行せず、マウントを無効にする（マウントの途中ならマウントを失敗させる）(F-10) |
-| **GESN** | `GET EVENT STATUS NOTIFICATION` (`4Ah`)。メディアの状態変化を問い合わせる | **blurayfs は発行しない。** メディアの交換は、発行したコマンドのセンス（UNIT ATTENTION など）で検出する。カーネルが発行する問い合わせは、blurayfs が書き込みかつ `O_EXCL` で開いている間は止まる (F-10) |
+| **GESN** | `GET EVENT STATUS NOTIFICATION` (`4Ah`)。メディアの状態変化を問い合わせる | **rurifs は発行しない。** メディアの交換は、発行したコマンドのセンス（UNIT ATTENTION など）で検出する。カーネルが発行する問い合わせは、rurifs が書き込みかつ `O_EXCL` で開いている間は止まる (F-10) |
 | **PREVENT ALLOW MEDIUM REMOVAL** | メディアの取り出しを禁じる・許すコマンド (`1Eh`) | イジェクト抑止に使う。レディ待ちの成功の後に Prevent、アンマウントで Allow を送る。SG_IO で送るため、デバイスノードを書き込みで開く (F-10) |
 | **TEST UNIT READY** | ドライブが Ready かを問い合わせるコマンド (`00h`) | レディ待ちだけが発行する。定常状態では発行しない (F-10) |
 | **START STOP UNIT** | ドライブのスピンアップ / イジェクト制御 (`1Bh`) | 起動時のスピンアップ（Start=1、LoEj=0）、`-o load_medium` のときのトレイクローズ（Start=1、LoEj=1）、アンマウント時の自動イジェクト（LoEj=1、Start=0。F-18）に使う |
@@ -191,13 +201,13 @@ UDF は ECMA-167 を土台に OSTA が定めた実装規約である。
 |------|------|---------------------|
 | **FUSE** | Filesystem in Userspace。ユーザ空間でファイルシステムを実装する仕組み | 実装の土台 |
 | **Low Level API** | libfuse の低水準 API。inode 番号で操作し、応答を明示的に返す | こちらを使う（High Level API は使わない） |
-| **inode 番号 (`ino`)** | カーネルがファイルを識別する番号 | `InodeAllocator` が採番し、マウント中は不変 |
-| **lookup count** | カーネルが保持する参照数。`forget` で減る | 0 になるまでノードを解放できない |
-| **`forget`** | カーネルが参照を手放したことの通知 | lookup count を減算する。**応答を返さないハンドラ** |
+| **inode 番号 (`ino`)** | カーネルがファイルを識別する番号 | `InodeAllocator` が File Entry の UniqueID から決める。再マウントしても、File Entry を別の位置へ書き直しても変わらない (F-09) |
+| **lookup count** | カーネルが保持する参照数。`forget` で減る | rurifs は数えない |
+| **`forget`** | カーネルが参照を手放したことの通知 | `fuse_reply_none()` を呼ぶだけで、ノードは解放しない。**カーネルは応答を待たない** |
 | **`readdirplus`** | ディレクトリの読み出しと同時に各エントリの属性も返すハンドラ | 属性は `getattr` / `lookup` と同じく `AttrPolicy::apply()` を通す (F-21) |
-| **`SEEK_HOLE` / `SEEK_DATA`** | `lseek(2)` が疎ファイルの穴とデータの境界を探す指定 | `FileSystem::lseek()`。未記録 (type 1) と未割り付け (type 2) の双方を穴として報告する (F-02) |
+| **`SEEK_HOLE` / `SEEK_DATA`** | `lseek(2)` が疎ファイルの穴とデータの境界を探す指定 | `FileSystem::lseek()`。dirty のデータはデータとして、未記録 (type 1) と未割り付け (type 2) は双方を穴として報告する (F-02) |
 | **`default_permissions`** | 属性に基づく権限判定をカーネルに任せるマウントオプション | 常に有効。`access` ハンドラは実装しない |
-| **`fusermount3`** | マウント / アンマウントを行う補助コマンド | E2E テストのアンマウントに使う（SIGTERM で止める経路を確かめるテストを除く） |
+| **`fusermount3`** | マウント / アンマウントを行う補助コマンド | `rurifs-umount` が起こす。`fusermount3 -u` はディスクへの記録を待たない。E2E テストのアンマウントにも使う（SIGTERM で止める経路を確かめるテストを除く） |
 | **foreground (`-f`)** | デーモン化せず前面で動作させる起動オプション | sanitizer の出力を取り逃さないため、テストでは必須 |
 
 ---
@@ -237,12 +247,13 @@ FuseAdapter → FileSystem → Snapshot / BlockCache → DeviceSession → Optic
 
 **定義**: ライフサイクル経路を担い、複数レイヤーの部品を組み立てる場所。
 
-**本プロジェクトには 2 つしかない**。
+**本プロジェクトには 3 つしかない**。
 
 | クラス | 属するレイヤー | 組み立てる対象 |
 |--------|--------------|--------------|
 | `MountLifecycle` | FUSE | マウント全体 |
-| `DumpCli` | dump | `blurayfs-dump` の解析経路 |
+| `DumpCli` | dump | `rurifs-dump` の解析経路 |
+| `FormatCli` | format | `rurifs-format` のフォーマットの経路 |
 
 **これ以外のクラスが、ライフサイクル経路を理由に要求処理経路の規則を外れることは認めない。**
 
@@ -277,6 +288,15 @@ KPI の分母は実効転送単位 `transfer_bytes` であり、`chunk_bytes` �
 **効果の測り方**: `bytes_used` / `bytes_read` の比。
 1 に近いほど無駄が少なく、小さいほど隙間を多く吸収している。
 
+### 隙間
+
+**定義**: Metadata Partition の、使っている（1 ブロックでも使用中の）ECC ブロックの中の、空いているブロック。
+隙間の割合は、隙間の合計 ÷（使っている ECC ブロックの数 × 32）である。
+
+**別のもの**: [隙間吸収](#隙間吸収)のエクステントの間や、File Identifier Descriptor の後ろなど、ほかの文脈で「隙間」と書く箇所がある。それらはここでの隙間ではない。
+
+**関連**: `FreeSpaceMap::has_many_gaps()` / [functional-design-udf-tree.md](functional-design/functional-design-udf-tree.md)「MetadataCommitter」の「使っている ECC ブロックの空いたブロックに入れる」
+
 ### 読み出し結果の 3 値
 
 **定義**: ブロックレイヤーの読み出しが返す 3 つの状態（読めた / 未記録だった / 失敗した）。
@@ -284,7 +304,7 @@ KPI の分母は実効転送単位 `transfer_bytes` であり、`chunk_bytes` �
 `BlockReadOutcome`（`is_unrecorded()` で区別する）で、失敗を `Result` のエラーで表す。
 
 **なぜ 2 値にしないか**: 未記録は失敗ではない。Blank Check を失敗として扱うと、
-`-o ignore_unrecorded` によるゼロ埋めと、リトライすべき読み込み失敗とを
+メタデータの先読みでのゼロ埋めと、リトライすべき読み込み失敗とを
 呼び出し側が区別できなくなる (F-13 / F-19)。リトライを消費するのは失敗だけである。
 
 **関連**: [チャンク](#チャンク) / `RetryingBlockReader` / `RecordedRangeMap`
@@ -316,16 +336,40 @@ BD-R（未記録領域あり）/ BD-RE / BD-ROM、ブランク、BDXL QL 相当�
 **制約**: 生成器は `src/` に依存してはならない。
 製品コードの descriptor 構築を流用すると、同じ誤りを持つ生成器と解析器が互いに通してしまう。
 
+**開くもの**: 仮想ディスクイメージを開くのはテスト用のプログラムだけで、ほかのプログラムは仮想ディスクバックエンドを含まない（PRD F-06。architecture.md A-25）。
+
+### 利用者向けのプログラム / テスト用のプログラム
+
+**定義**: 利用者向けのプログラムは、利用者が普段使い、システムにインストールするもの（`rurifs`・`rurifs-format`・`rurifs-umount`）。
+`rurifs-dump` は開発者向けで、インストールしない。
+テスト用のプログラムは、光ディスクを扱う `rurifs`・`rurifs-dump`・`rurifs-format` のそれぞれと同じ `main` に仮想ディスクの開き方（`make_device_opener()` のテスト用の定義）を
+組み合わせた実行バイナリ（`rurifs_test_mount`・`rurifs_test_dump`・`rurifs_test_format`）。
+
+**なぜ区別するか**: 仮想ディスクイメージを開けるのは、テスト用のプログラムだけにするためである（PRD F-06）。
+テスト用のプログラムとほかのプログラムの違いは、光ディスク I/O のバックエンドを作る部分だけである。
+
+### 接続口
+
+**定義**: `rurifs` がマウントごとに開く UNIX ソケット（`UnmountEndpoint`）。`rurifs-umount` がつなぎ、アンマウントの後の記録の結果を受け取る (F-37)。
+名前は、マウントごとに違う取り付け元の名前（`new_mount_source()`）から作り、ファイルは残さない。
+
+### 状態のファイル
+
+**定義**: 仮想ディスクイメージの隣に置く、媒体の状態（BD-R か BD-RE か、トラックごとの NWA・LRA など）を書いたテキストのファイル（`<イメージ>.media`）。
+
+**なぜ必要か**: イメージファイルのバイト列だけでは、BD-R の追記の位置や未記録の範囲を次に開いたときに戻せない。
+イメージファイルをディスクのバイト列のまま保つため、状態は別のファイルに置く。
+
 ### ParseFailure / ParseFailureLog
 
 **定義**: 解析中に見つけた不整合の記録と、その集積。
 
 **なぜ必要か**: 壊れたディスクでも読める範囲は読む方針のため、
-「読めなかった箇所」を捨てずに残し、`blurayfs-dump` で提示する必要がある。
+「読めなかった箇所」を捨てずに残し、`rurifs-dump` で提示する必要がある。
 
 ### 表示用ツリー
 
-**定義**: `blurayfs-dump` が出力するために作る、`TreeNode` を根とする値の木。
+**定義**: `rurifs-dump` が出力するために作る、`TreeNode` を根とする値の木。
 `build_tree_view()` が `MetadataTree` から写して作る。
 
 **なぜ用語として置くか**: ファイルシステムレイヤーの `MetadataTree` / `Node` と
@@ -354,6 +398,88 @@ SCSI Sense Key の解釈は `device/` の知識だからである
 **識別子への写し方**: `bool is_<検査対象の性質>()`。
 `has_` を使うのは所有・保持を問う場合に限る。
 
+### dirty 層 / dirty
+
+**定義**: `write(2)` などで書いた内容を、ディスクへ書き出すまで RAM に持つ層（`DirtyLayer`）。
+そこにあって、まだ書き出していないデータを dirty と呼ぶ。
+
+**性質**: 読み出しは dirty 層とディスクの内容を合成して返す (F-26)。
+
+### 遅延フラッシュ / 書き出し
+
+**定義**: dirty 層の内容を、契機が来たときに書き出しのスレッド（`Flusher`）がディスクへ書くこと (F-25)。
+`close(2)`・`fsync(2)` は書き出しを待たない。
+
+**識別**: descriptor や JSON をバイト列にすることも「書き出し」と書くが、これとは別のものである。
+
+**関連**: [契機](#契機) / [ラウンド](#ラウンド)
+
+### 使える空き
+
+**定義**: 新しいデータを受け付けられる量。実際の空きから、受け付けてまだ記録していない分と、記録に残しておく分を引いたもの（`SpaceAccount`）。消した場所は、記録し終えるまで含めない。
+`statvfs(2)` の空きもこの値である。
+
+### 契機
+
+**定義**: 書き出しを始める理由（`FlushTrigger`）。時間（`flush_interval`）、溜まった量（`dirty_limit`）、空き（消した場所を早く空ける）、アンマウントがある。
+どのファイルのどの範囲を書くかは、契機ごとに決まる。
+
+### ラウンド
+
+**定義**: 1 つの契機で行う 1 回の書き出し。データを書くコマンド列と、メタデータを記録するコマンド列からなる。
+統計 `flush_rounds` は成功したラウンドの数。`flush_rounds_started` は始めたラウンドの数で、書くものが無かったラウンドと失敗したラウンドも数える。
+
+### 端数
+
+**定義**: 書き出しで、ファイルの末尾の、64 KiB（ECC ブロック）の倍数に満たない部分。
+
+**別のもの**: 書き出しのほかの文脈で、ある単位に満たない余りを「端数」と書く箇所がある。それらはここでの端数ではない。
+
+### ホスト側ジャーナル / ジャーナル
+
+**定義**: RAM にあってディスクにまだ記録していない変更を、操作の単位でホストのファイルに書き写したもの (F-30)。変更のログとディスクのログの 2 本からなる。
+異常終了の後の再マウントで RAM に戻す。
+
+**関連**: [識別鍵](#識別鍵) / [レコード（ジャーナルの）](#レコードジャーナルの) / [functional-design-journal.md](functional-design/functional-design-journal.md)
+
+### 識別鍵
+
+**定義**: ジャーナルがどのディスクのものかを見分けるために、ディスクの Metadata File と Mirror の File Entry に記録する乱数 16 バイト。ジャーナルのディレクトリの名前になる。
+
+### レコード（ジャーナルの）
+
+**定義**: ジャーナルの `.seg` に追記する 1 件の単位（書き込まれたデータ・名前空間の変更・ディスクの状態など）。見出しに種類・長さ・通し番号・CRC を持つ。
+ディスクへの「記録」（ラウンドが光ディスクに書くこと）とは別のものである。
+
+### メタデータの上書きのレコード
+
+**定義**: ディスクのログのレコードの 1 つ。使っているメタデータ（File Entry・Space Bitmap・LVID など）を同じ位置に上書きする前に、書いた後の ECC ブロックの中身を入れる。
+`write(2)` で書かれたファイルのデータは入らない。それは変更のログの「書き込まれたデータ」のレコードに入る。
+
+**関連**: [復旧した中身の表](#復旧した中身の表--復旧した中身) / [functional-design-journal.md](functional-design/functional-design-journal.md)「メタデータの上書きのレコード」
+
+### 空きに戻す候補 / 候補
+
+**定義**: BD-RE で、ディスクの Space Bitmap で使用中のブロックのうち、そのマウントで使用中にしたものと、指されなくなる予定のもの。指されているブロックが混じってもよい。「指す」は、File Entry や Allocation Descriptor などの構造がブロックの位置を持つことをいう。
+記録の途中で異常終了した後のマウントで、指されていないものを空きに戻す。
+
+**関連**: [functional-design-journal.md](functional-design/functional-design-journal.md)「空きに戻す候補」
+
+### 復旧した中身の表 / 復旧した中身
+
+**定義**: 異常終了のときにメタデータの上書きの途中だった ECC ブロックの、書こうとしていた中身を、ディスクに書くまでメモリに持つ表（`RecoveredBlocks`）。中身はジャーナルのメタデータの上書きのレコードから取る。
+
+**性質**: 表にある位置は、ディスクの代わりに表から読む。
+
+**関連**: [functional-design-journal.md](functional-design/functional-design-journal.md)「メタデータの上書きのレコード」
+
+### ライトバックスロットリング
+
+**定義**: dirty の総量が `dirty_limit` を超える間、`write(2)` の応答を保留し、総量が戻ったら受けた順に応答すること (F-25)。書き出しに失敗して総量を減らせないときは、`EIO` で応答する。
+統計 `flush_throttles` はその回数。
+
+**性質**: 読み出しは待たせない (F-26)。
+
 ---
 
 ## 品質・テストの用語
@@ -370,7 +496,7 @@ SCSI Sense Key の解釈は `device/` の知識だからである
 | **認知的複雑度** | 人が読む難しさの指標。入れ子に重く加算する | 関数あたり **15 以下**。`NOLINT` による抑制を認めない |
 | **全域関数** | 定義域のすべての入力に対して戻り値が決まる関数。戻り値が決まらない入力がある関数（部分関数）は、その入力を避ける義務を呼び出し側に負わせる | 取り出し系の API は全域関数にする。`Result<T>` の `value_or_null()` / `error_if_failed()` は、値とエラーのどちらを保持していても戻り値が決まる（[architecture.md](architecture.md) A-22） |
 | **事前条件** | 呼び出し側が守るべき約束。破れば実装の誤りである | **作らない**。約束を要する API は、全域関数・型・スコープのいずれかに置き換えて誤った呼び方を書けなくする（[architecture.md](architecture.md) A-22）。**ディスク由来のデータは事前条件の対象ではない**（壊れたディスクは想定内の入力であり `Result<T>` で返す） |
-| ~~**死亡テスト**~~ | ~~`assert` 等による異常終了を検証するテスト~~ | **廃止**。`src/` と `include/` に異常終了する経路が無くなり、検証する対象が無い。誤った呼び方が書けないことは concept と `static_assert` で確かめる（[architecture.md](architecture.md) A-22） |
+| ~~**死亡テスト**~~ | ~~`assert` 等による異常終了を検証するテスト~~ | **廃止**。事前条件の違反で異常終了する経路が `src/` と `include/` に無くなり、検証する対象が無い。誤った呼び方が書けないことは concept と `static_assert` で確かめる（[architecture.md](architecture.md) A-22） |
 | **sanitizer** | 実行時に不正を検出する計装。ASan/UBSan（メモリ・未定義動作）と TSan（データ競合）の 2 構成を使う | 全テスト階層を両方の下で実行し、警告 0 件。構成を作る経路は `./scripts/sanitize.sh` だけで、プリセットは無い（[architecture.md](architecture.md) A-21） |
 | **ASLR** | Address Space Layout Randomization。アドレス空間の配置を実行ごとに乱数で変える攻撃緩和機構 | ThreadSanitizer はシャドウメモリを固定アドレスに置くため、ASLR のエントロピーが大きいと起動に失敗する。実行前に無効化できるかを判定する（[architecture.md](architecture.md) A-20） |
 | **seccomp** | secure computing mode。プロセスが発行できるシステムコールを絞る Linux の機構。Docker はコンテナに既定のプロファイルを適用する | 既定プロファイルへ `personality(ADDR_NO_RANDOMIZE)` の許可を 1 件だけ加えたものを devcontainer に適用する。`seccomp=unconfined` は使わない |
@@ -397,6 +523,7 @@ SCSI Sense Key の解釈は `device/` の知識だからである
 
 | 略語 | 正式名称 | 参照 |
 |------|---------|------|
+| ACL | Access Control List | PRD |
 | AD | Allocation Descriptor | [UDF](#udf--ecma-167-の用語) |
 | AED | Allocation Extent Descriptor | [UDF](#udf--ecma-167-の用語) |
 | ASLR | Address Space Layout Randomization | [品質](#品質テストの用語) |
@@ -420,14 +547,19 @@ SCSI Sense Key の解釈は `device/` の知識だからである
 | MC/DC | Modified Condition/Decision Coverage | [品質](#品質テストの用語) |
 | MMC-6 | Multi-Media Commands - 6 | [SCSI](#scsi--ドライブ制御の用語) |
 | OSTA | Optical Storage Technology Association | [UDF](#udf--ecma-167-の用語) |
+| PD | Partition Descriptor | [UDF](#udf--ecma-167-の用語) |
 | POW | Pseudo Overwrite | [メディア](#光ディスクメディアの用語) |
 | PVD | Primary Volume Descriptor | [UDF](#udf--ecma-167-の用語) |
 | RC | Region Coverage | [品質](#品質テストの用語) |
+| RRM | Random Recording Mode | [メディア](#光ディスクメディアの用語) |
 | SK | Sense Key | [SCSI](#scsi--ドライブ制御の用語) |
+| SVNR | Supports Verify Not Required | [SCSI](#scsi--ドライブ制御の用語) |
+| TD | Terminating Descriptor | [UDF](#udf--ecma-167-の用語) |
 | UDF | Universal Disk Format | [UDF](#udf--ecma-167-の用語) |
 | USD | Unallocated Space Descriptor | [UDF](#udf--ecma-167-の用語) |
 | VAT | Virtual Allocation Table | [UDF](#udf--ecma-167-の用語) |
 | VDS | Volume Descriptor Sequence | [UDF](#udf--ecma-167-の用語) |
+| VNR | Verify Not Required | [SCSI](#scsi--ドライブ制御の用語) |
 | VRS | Volume Recognition Sequence | [UDF](#udf--ecma-167-の用語) |
 
 > **五十音順の索引は設けない。** 上表と各節の表が索引を兼ねる。

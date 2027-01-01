@@ -26,6 +26,7 @@ classDiagram
         -RetryingBlockReader& reader_
         +read_block(block_no: EccBlockNo, turn: Turn*) Result~BlockReadResult~
         +prefetch_block(block_no: EccBlockNo, turn: Turn&) PrefetchOutcome
+        +forget(first: EccBlockNo, count: uint64) void
         +statistics() CacheStats
         +medium_changed() bool
         -evict_if_needed() void
@@ -101,6 +102,7 @@ classDiagram
         -vector~Entry~ entries_
         +insert(chunk: Chunk, bytes: vector~byte~) void
         +bytes(lba: Lba, count: uint64) span~const byte~
+        +copy_blocks(extents: span~PhysicalExtent~) vector~byte~
         +size() size_t
     }
 
@@ -208,11 +210,31 @@ classDiagram
 本クラスの `mutex_`（表と LRU を守る）と `DeviceIoLock`（デバイスを触る権利）の
 2 つが関わり、**装置を読むあいだ `mutex_` を保持しない**。生存中の参照は
 `BlockRef`、追い出し順序は`LruList`が持つ（いずれも本書内で独立したクラスとして
-記載する。「サブドキュメント」→「1クラス1セクション」参照）。
+記載する。functional-design.md「クラス詳細の記載方針」）。
 
 **責務**: ECC ブロック単位の LRU キャッシュと、同一ブロックへの並行要求の集約 (F-08 / F-20)。
 
 ```cpp
+// statistics() が返す、キャッシュ 1 つの現在値
+struct CacheStats {
+    std::uint64_t hits = 0;
+    std::uint64_t misses = 0;
+    std::uint64_t evictions = 0;
+    std::uint64_t coalesced = 0;       // 読み出し中のブロックに合流した回数
+    std::uint64_t prefetched = 0;      // 先読みで読んだ ECC ブロックの数
+    std::size_t   resident_bytes = 0;
+    std::size_t   entry_count = 0;
+    std::size_t   limit_bytes = 0;
+};
+
+// 読み出し中の ECC ブロック 1 つ。合流した要求が完了を待つ。mutex_ の下で読み書きする
+struct PendingRead {
+    std::condition_variable done;
+    bool                    finished = false;
+    bool                    unrecorded = false;
+    std::optional<Error>    error;
+};
+
 class BlockCache {
 public:
     // read_block の結果は 3 値である (F-13)。
@@ -252,6 +274,9 @@ public:
     // 先読み。読み出し中の印を登録せず、リトライせずに 1 回だけ読む
     enum class PrefetchOutcome : std::uint8_t { kFetched, kCached, kStopped };
     PrefetchOutcome prefetch_block(EccBlockNo block_no, ReadOrder::Turn& turn);
+
+    // 書き出しが ECC ブロックを書く前に呼ぶ。その ECC ブロックの内容を表から外す
+    void forget(EccBlockNo first, std::uint64_t count) noexcept;
 
     CacheStats statistics() const;
 
@@ -329,8 +354,9 @@ private:
 |---|---|---|---|---|
 | `no_barrier` | `public static` | `block_no`: 読み出そうとしているECCブロック番号 | なし（`void`）。`before_device_read`の既定値であり、何もしない | 失敗しない |
 | `BlockCache()`（コンストラクタ） | `public` | `lock`: デバイスI/Oロック。`reader`: 読み替え・リトライを行う読み出し口。`statistics`: KPI実測用カウンタ。`config`: 上限・媒体サイズ・継ぎ目の構成 | - | - |
-| `read_block` | `public` | `block_no`: 読みたいECCブロック番号。`turn`: 読み出し要求の`Turn`（ターン。`ReadOrder::Turn`。受付順に振る読み出しの権利）。`nullptr`なら順番を待たない。ファイルの読み出し（`FileSystem`）は必ず`Turn`を渡す | 実体を指す持ち手（`BlockRef`）と未記録の別を持つ`BlockReadResult`。実体があればそれを返し、他スレッドが読み出し中なら待ち合わせる（いずれも順番を待たない）。どちらでもなければ、`turn`があればその`Turn`を待ってから装置から読む | 要求位置が媒体の末尾を超える場合、または装置側の失敗（`OpticalDevice`/`DeviceSession`由来の`Error`）をそのまま返す |
+| `read_block` | `public` | `block_no`: 読みたいECCブロック番号。`turn`: 読み出し要求の`Turn`（「ReadOrder」）。`nullptr`なら順番を待たない。ファイルの読み出し（`FileSystem`）は必ず`Turn`を渡す | 実体を指す持ち手（`BlockRef`）と未記録の別を持つ`BlockReadResult`。実体があればそれを返し、他スレッドが読み出し中なら待ち合わせる（いずれも順番を待たない）。どちらでもなければ、`turn`があればその`Turn`を待ってから装置から読む | 要求位置が媒体の末尾を超える場合、または装置側の失敗（`OpticalDevice`/`DeviceSession`由来の`Error`）をそのまま返す |
 | `prefetch_block` | `public` | `block_no`: 先読みするECCブロック番号。`turn`: 先読みを引き起こした要求の`Turn` | 表にあれば（読み出し中を含む）`kCached`。無ければ`Turn`を待って装置を1回だけ読み、成功なら参照0で表に入れて`kFetched`。失敗・未記録・媒体の末尾より後は表に入れず`kStopped` | 失敗しない（失敗は`kStopped`で表す） |
+| `forget` | `public` | `first`/`count`: 外す ECC ブロックの範囲 | なし（`void`）。`mutex_`を持って、範囲の項目を`map_`と`lru_`から外し、`resident_bytes_`を減らす。参照中の項目と読み出し中の項目は無い（その ECC ブロックを指すバージョンの読み出しと、装置から読む要求は、書き出しの`Turn`より前に終わっている。functional-design-fs.md「FileSystem」の設計上の要点） | 失敗しない |
 | `statistics` | `public` | なし | キャッシュの現在値のスナップショット（`CacheStats`）。ヒット・ミス・エビクションの3つは`Statistics`にも加算するが、そちらはプロセス全体の累計であり、`CacheStats`はキャッシュ1つの現在の姿を表す | 失敗しない |
 | `medium_changed` | `public` | なし | `lock_.medium().has_changed()`。マウント中にメディアが交換されたか（functional-design-device.md「MediumWatch」）。`FileSystem::medium_changed()`が使う | 失敗しない |
 | `release` | `private` | `block_no`: 参照を手放すECCブロック番号 | なし（`void`）。`mutex_`を取得してから`drop_reference()`へ委譲する | 失敗しない |
@@ -360,7 +386,7 @@ private:
 | `coalesced_` | `private` | 同上の、既に読み出し中だった項目に合流した回数 |
 | `prefetched_` | `private` | 同上の、先読みで表に入れた回数 |
 
-**ロック順序**(F-20 のロック階層に従う):
+**ロック順序**（F-20 のロック階層と「ReadOrder」の`Turn`の規則に従う）:
 
 ```
 1. キャッシュロック取得
@@ -386,6 +412,7 @@ private:
   先読みで失敗したブロックは、後で要求が読むときに通常どおりリトライする
 - **先読みはリトライしない**（`RetryingBlockReader`を使わない）。要求していない範囲の読みにくさで、要求の応答を数秒遅らせないためである
 - 先読みした分はグローバルな`cache_hits`/`cache_misses`に数えず、`CacheStats::prefetched`に数える
+- **書き出しが ECC ブロックを書く前に、その ECC ブロックを表から外す**（`forget()`。functional-design-fs.md「Flusher」）。空きに戻した領域に新しいデータを書いた後に、古い内容を返さないためである
 - **`release()`と`drop_reference()`を分ける**。`BlockRef`から呼ばれる`release()`は
   自ら`mutex_`を取得する必要があるのに対し、`join_pending`/`fill`の失敗経路は
   既に`mutex_`を保持したまま参照を取り消す必要がある。1つの関数にすると
@@ -393,18 +420,18 @@ private:
 
 ## ReadOrder
 
-**説明**: ファイルの読み出し要求に受付順の番号を振り、番号の順に装置からの読み出しを許す。
-複数のスレッドが同時に読み出し要求を処理しても、装置への READ が要求を受け付けた順に出るようにするためである。
+**説明**: ディスク I/O の要求（ファイルの読み出し要求と、書き出しのコマンド列）に受付順の番号を振り、番号の順に装置を使うことを許す（PRD F-20「ディスクへの I/O は、発生した順に行う」）。
+複数のスレッドが同時に読み出し要求を処理しても、装置への READ が要求を受け付けた順に出るようにするためである。書き出し（functional-design-fs.md「Flusher」）も同じ順番に並び、先に並んだ読み出しを追い越さない。
 各スレッドは ECC ブロックを 1 つ読むたびにデバイスのロック（`DeviceIoLock`）を取り直すため、ロックの取得順だけでは
 要求の途中に別の要求の READ が割り込み、位置の順が崩れる。光ディスクドライブは位置の順に読まれると自ら先を読み、
 手前に戻ると大きく遅くなる。
 
-**責務**: 受付順の番号の発行と、「自分より前の`Turn`がすべて終わった」ことの判定。
+**責務**: 受付順の番号の発行と、「自分より前の`Turn`がすべて終わった」ことの判定。読み出しと書き出しを区別しない。
 
 ```cpp
 class ReadOrder {
 public:
-    class Turn {                          // 1 つの読み出し要求に振る受付順の権利
+    class Turn {                          // 1 つのディスク I/O の要求に振る受付順の権利
     public:
         Turn(const Turn&) = delete;       // コピー・ムーブは不可。begin() の戻り値をそのまま受ける
         Turn& operator=(const Turn&) = delete;
@@ -470,7 +497,10 @@ private:
   装置を読まなかった等）、前の`Turn`を妨げない
 - **`Turn`は要求の単位で持つ**。要求が必要とする ECC ブロックをすべて読み終えるまで`Turn`を終えないため、要求の途中に
   後の要求の READ が割り込まない。代わりに、前の要求がリトライなどで時間がかかると後の要求も待つ
-- `blurayfs` の `main()`（`src/fuse/main.cpp`）が 1 つ持ち、`FileSystem` が参照する
+- `rurifs` の `main()`（`src/fuse/main.cpp`）が 1 つ持ち、`FileSystem` が参照する
+- **`Turn`を待つときは、ほかのロックを持たない**。`Turn`は PRD F-20 のロック階層に含めない。ほかのロックはすべて`Turn`を待ち終えた後に取る。
+  ロックを持ったまま待つと、前の`Turn`の持ち主がそのロックを待つ場合に、互いを待って止まる。`Turn`の待ちは`BlockCache::read_block()`・`prefetch_block()`の中で起きるので、
+  inode 単位のデータロックと dirty ブロックマップのロックを持ったまま、これらを呼ばない。`PendingRead`を登録する前に待つことは「BlockCache（物理層）」の設計上の要点に書く
 
 ## BlockRef
 
@@ -706,8 +736,7 @@ BD の記録は 32 論理ブロック単位で行われるため、LRA を含む
 
 **設計上の要点**:
 - 計画のアルゴリズムは`functional-design-algorithms.md`「メタデータのチャンク計画」を参照
-- `load()` は装置を読むチャンクを **1 つの `DeviceSession`** で発行する。
-  P1 ではここが F-25 の占有時間上限による分割点になる
+- `load()` は装置を読むチャンクを **1 つの `DeviceSession`** で発行する
 - **キャッシュは Metadata File を上限まで持つ** (F-19)。ツリー構築は ICB・ディレクトリ・EA・AD を 1 件ずつ`plan()`/`load()`するため、
   持たなければ 2 KiB の File Entry ごとに 64 KiB の ECC ブロックを装置から読み直す。最初の読み込みを先頭から上限までとするのは、
   上限に収まる Metadata File を LBA 昇順の 1 回の読み出しにするためである。上限を超える場合は、当たったチャンクと後ろの 1 チャンクを続けて読む。
@@ -731,7 +760,6 @@ BD の記録は 32 論理ブロック単位で行われるため、LRA を含む
 ## ChunkStore
 
 **説明**: `MetadataPrefetcher::load()`が読み出した内容を LBA で引ける入れ物。
-要求範囲を丸ごと含むチャンクが無ければ空を返す。
 
 **責務**: 読み出し済みのチャンク群を保持し、LBA と論理ブロック数から対応するバイト列を引く。
 
@@ -741,6 +769,8 @@ public:
     void insert(const Chunk& chunk, std::vector<std::byte> bytes);
 
     std::span<const std::byte> bytes(Lba lba, std::uint64_t block_count) const noexcept;
+
+    std::vector<std::byte> copy_blocks(std::span<const PhysicalExtent> extents) const;
 
     std::size_t size() const noexcept { return entries_.size(); }
 
@@ -760,6 +790,7 @@ private:
 |---|---|---|---|---|
 | `insert` | `public` | `chunk`: 読み出した範囲。`bytes`: 読み出した内容 | なし（`void`）。`entries_`へ1件追加する | 失敗しない |
 | `bytes` | `public` | `lba`: 引きたい範囲の開始。`block_count`: 論理ブロック数 | 要求範囲を丸ごと含むチャンクがあればそのバイト列。無ければ空の`span` | 失敗しない |
+| `copy_blocks` | `public` | `extents`: 引きたい範囲の列 | 各範囲のブロックを、列の順に`bytes()`で引いてつないだコピー。範囲がチャンクをまたいでもよい。1 ブロックでも無ければ空 | 失敗しない |
 | `size` | `public` | なし | 保持しているチャンク数 | 失敗しない |
 
 **フィールド一覧**:
@@ -769,6 +800,9 @@ private:
 | `entries_` | `private` | 読み出し済みのチャンクとバイト列の組の一覧 |
 
 **依存関係**: `Chunk`（値型。読み出し範囲を表す）
+
+**設計上の要点**:
+- 長さがディスクの内容で決まる範囲（エクステントなど）の全体を、1 回の`bytes()`で求めない。`copy_blocks()`で取り出すか、1 ブロックずつ`bytes()`で引く。`plan()`が範囲をチャンクの大きさで区切るので、`bytes()`は 1 つのチャンクに収まらない範囲に空を返すためである
 
 ## RecordedRangeMap
 
@@ -969,7 +1003,7 @@ class RetryingBlockReader {
 public:
     struct Config {
         std::uint32_t             retry_limit = 3;      // 再試行の上限（初回発行を含まない）
-        std::chrono::milliseconds initial_backoff{50};
+        std::chrono::milliseconds initial_backoff{100};
         std::chrono::milliseconds max_backoff{2000};
     };
     // 待ちの実装。テストは何もしない関数を渡し、実時間を消費しない。
@@ -1024,7 +1058,8 @@ private:
   `hex_byte` で `0x` 付きの 16 進 2 桁にする。MMC の資料が 16 進で書かれているため、ログから資料を
   引くときに変換を挟まずに済む
 - **再試行の待ちは指数バックオフとする** (F-13)。匿名名前空間の `next_backoff` が待ち時間を倍にし、
-  `Config::max_backoff` で頭打ちにする。倍にする前に上限の半分と比べ、倍にした値が上限を越えないようにする
+  `Config::max_backoff` で頭打ちにする。倍にする前に上限の半分と比べ、倍にした値が上限を越えないようにする。
+  既定の構成では、失敗のたびに 100・200・400 ms 待ち、3 回目の再試行も失敗すればエラーを返す
 - **UNIT ATTENTION による再実行は数えない**。それは `DeviceSession` が処理済みであり、
   `Statistics::unit_attention_retries` が別に数える。本クラスが加算する
   `Statistics::retries` は F-13 の再試行だけを表す

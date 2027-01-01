@@ -1,8 +1,8 @@
-#include "blurayfs/fuse/mount_diagnostics.hpp"
+#include "rurifs/fuse/mount_diagnostics.hpp"
 
 #include <string_view>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 std::string_view guidance_for(ErrorCode code) noexcept {
@@ -33,7 +33,7 @@ std::string_view guidance_for(ErrorCode code) noexcept {
              "detail above for what to check";
     case ErrorCode::kUnsupportedFormat:
       return "the disc is not a Blu-ray disc, or is blank, unformatted, not UDF, or uses "
-             "an unsupported UDF layout; blurayfs cannot mount it";
+             "an unsupported UDF layout; rurifs cannot mount it";
     case ErrorCode::kTruncatedDescriptor:
     case ErrorCode::kBadTagChecksum:
     case ErrorCode::kBadTagCrc:
@@ -41,6 +41,15 @@ std::string_view guidance_for(ErrorCode code) noexcept {
     case ErrorCode::kUnknownDescriptor:
     case ErrorCode::kCorruptExtentList:
       return "the file system structures on the disc could not be read";
+    case ErrorCode::kReadOnly:
+      return "rurifs cannot write to this disc; mount it without -o rw to read it";
+    case ErrorCode::kJournalNotApplied:
+      return "neither the disc nor the journal was changed; mount again to retry, mount with "
+             "-o ro to read the disc without the journal, or with -o recovery=partial to "
+             "restore as much as possible and write to the disc";
+    case ErrorCode::kDiscNotRecovered:
+      return "neither the disc nor the journal was changed; mount with -o ro to read the disc "
+             "without the journal";
     case ErrorCode::kInvalidOption:
     case ErrorCode::kMediaChanged:
     case ErrorCode::kUnsupportedFileType:
@@ -48,6 +57,7 @@ std::string_view guidance_for(ErrorCode code) noexcept {
     case ErrorCode::kIcbCycleDetected:
     case ErrorCode::kBrokenSymlink:
     case ErrorCode::kInvalidTimestamp:
+    case ErrorCode::kInvalidUniqueId:
     case ErrorCode::kNotFound:
     case ErrorCode::kNotDirectory:
     case ErrorCode::kIsDirectory:
@@ -56,7 +66,13 @@ std::string_view guidance_for(ErrorCode code) noexcept {
     case ErrorCode::kNoDataAtOffset:
     case ErrorCode::kNameTooLong:
     case ErrorCode::kPermissionDenied:
-    case ErrorCode::kReadOnly:
+    case ErrorCode::kNoSpace:
+    case ErrorCode::kNotSupported:
+    case ErrorCode::kExists:
+    case ErrorCode::kNotEmpty:
+    case ErrorCode::kTooManyLinks:
+    case ErrorCode::kTooBig:
+    case ErrorCode::kHostIo:
       return "";
   }
   return "";
@@ -65,12 +81,12 @@ std::string_view guidance_for(ErrorCode code) noexcept {
 }  // namespace
 
 std::string describe_mount_failure(const Error& error) {
-  std::string message = "blurayfs: " + std::string{to_string(error.code)} + ": " + error.detail;
+  std::string message = "rurifs: " + std::string{to_string(error.code)} + ": " + error.detail;
   const std::string_view guidance = guidance_for(error.code);
   if (!guidance.empty()) {
-    message += "\nblurayfs: " + std::string{guidance};
+    message += "\nrurifs: " + std::string{guidance};
   }
   return message;
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

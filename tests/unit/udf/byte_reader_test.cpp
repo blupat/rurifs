@@ -1,4 +1,4 @@
-#include "blurayfs/udf/byte_reader.hpp"
+#include "rurifs/udf/byte_reader.hpp"
 
 #include <gtest/gtest.h>
 
@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <span>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::array<std::byte, 8> kSequence{std::byte{0x01}, std::byte{0x02}, std::byte{0x03},
@@ -217,4 +217,4 @@ TEST(ByteReaderTest, DoesNotSignExtendHighBytes) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

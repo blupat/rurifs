@@ -1,10 +1,10 @@
-#include "blurayfs/common/types.hpp"
+#include "rurifs/common/types.hpp"
 
 #include <gtest/gtest.h>
 
 #include <string>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 EntityId make_entity_id(const std::string& text) {
@@ -113,4 +113,4 @@ TEST(TypesTest, ExtendedAttributeSpaceNamesCoverEveryEnumerator) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

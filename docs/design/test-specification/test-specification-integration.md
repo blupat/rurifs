@@ -11,7 +11,7 @@
 ## 統合テスト
 
 `tests/integration/` に置く。`DumpCli::run()` を境界とし、内部の部品を 1 つも
-差し替えずにイメージファイルを開くところから出力文字列までを一続きで通す。
+差し替えずに `ImageDeviceOpener` でイメージファイルを開くところから出力文字列までを一続きで通す。
 対象は `image::ImageBuilder` が組み立てたイメージファイルであり、実ドライブは
 要らない。
 
@@ -20,7 +20,7 @@
 測定上は覆われたことになってしまうため、実行ファイルの出力先も
 `<build>/tests/integration` に分ける。
 
-### blurayfs-dump（ディレクトリツリー）
+### rurifs-dump（ディレクトリツリー）
 
 | # | 前提条件/入力値 | シナリオ | 期待結果 |
 |---|----------------|---------|---------|
@@ -34,11 +34,11 @@
 | TI-08 | Tag Checksum を破壊した Metadata File、健全な Mirror File | `--section=tree` で `run()` を呼ぶ | 3 を返すがツリーは出力する（Mirror File へフォールバックし、その事実を `[Parse failures]` に残す） |
 | TI-09 | Metadata File と Mirror File の双方を破壊 | `--section=tree` で `run()` を呼ぶ | 3 を返し、`MetadataPartition` の失敗と `No directory tree could be read.` を出力する |
 
-### blurayfs-dump（Extended Attribute）
+### rurifs-dump（Extended Attribute）
 
 | # | 前提条件/入力値 | シナリオ | 期待結果 |
 |---|----------------|---------|---------|
-| TI-10 | `*blurayfs Linux XATTR` を Extended Attributes Space に持つファイルを持つイメージ | `--section=xattr --format=text` で `run()` を呼ぶ | 0 を返し、対象パス・生 EA・マッピング後の `user.foo` を出力する |
+| TI-10 | `*rurifs Linux XATTR` を Extended Attributes Space に持つファイルを持つイメージ | `--section=xattr --format=text` で `run()` を呼ぶ | 0 を返し、対象パス・生 EA・マッピング後の `user.foo` を出力する |
 | TI-11 | 同上 | `--section=xattr --format=json` で `run()` を呼ぶ | 0 を返し、`xattr.targets[]` に `raw[]` と `mapped[]` を出力する |
 | TI-12 | 同上 | Extended Attribute を持つファイルを指す `--path` と `--section=xattr` で `run()` を呼ぶ | 0 を返し、対象が 1 件だけになる |
 | TI-13 | Extended Attribute を持たないファイルを指す `--path` | `--section=xattr` で `run()` を呼ぶ | 0 を返し、対象 1 件を属性 0 件として出力する |
@@ -48,7 +48,7 @@
 | TI-17 | Attribute Length を壊した EA を Extended Attributes Space に持つイメージ | `--section=xattr` で `run()` を呼ぶ | 3 を返し、`ExtendedAttribute` の失敗を出力する |
 | TI-18 | 同上 | ディレクトリを指す `--path` と `--section=tree` で `run()` を呼ぶ | 0 を返し、そのディレクトリを根とする部分木だけを出力する |
 
-### blurayfs-dump（非対応フォーマットと媒体情報）
+### rurifs-dump（非対応フォーマットと媒体情報）
 
 | # | 前提条件/入力値 | シナリオ | 期待結果 |
 |---|----------------|---------|---------|

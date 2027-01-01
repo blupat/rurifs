@@ -1,4 +1,4 @@
-#include "blurayfs/device/device_io_lock.hpp"
+#include "rurifs/device/device_io_lock.hpp"
 
 #include <algorithm>
 #include <array>
@@ -6,11 +6,14 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/device/sense_data.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
+
+constexpr std::uint32_t kDeferredErrorLimit = 4;
 
 constexpr std::uint8_t kStartBit = 0x01;
 constexpr std::uint8_t kLoadEjectBit = 0x02;
@@ -52,12 +55,70 @@ bool detects_medium_change(const MediumWatch& medium, const SenseData& sense) no
   return medium.is_removal_prevented() && is_medium_change(sense);
 }
 
-std::array<std::byte, kRead10CdbSize> make_read10_cdb(Lba lba, std::uint16_t block_count) {
+std::array<std::byte, kRead10CdbSize> make_read10_cdb(Lba lba, std::uint16_t block_count,
+                                                      bool force_unit_access) {
+  constexpr std::uint8_t kForceUnitAccess = 0x08;
   std::array<std::byte, kRead10CdbSize> cdb{};
   cdb[0] = static_cast<std::byte>(kOpcodeRead10);
+  cdb[1] = static_cast<std::byte>(force_unit_access ? kForceUnitAccess : 0);
   scsi_put_be32(cdb, 2, static_cast<std::uint32_t>(lba));
   cdb[7] = static_cast<std::byte>((block_count >> 8U) & 0xFFU);
   cdb[8] = static_cast<std::byte>(block_count & 0xFFU);
+  return cdb;
+}
+
+std::array<std::byte, kWrite12CdbSize> make_write12_cdb(Lba lba, std::uint32_t block_count,
+                                                        WriteStyle style) {
+  constexpr std::byte kStreaming{0x80};
+  constexpr std::byte kVnr{0x40};
+  std::array<std::byte, kWrite12CdbSize> cdb{};
+  cdb[0] = static_cast<std::byte>(kOpcodeWrite12);
+  scsi_put_be32(cdb, 2, static_cast<std::uint32_t>(lba));
+  scsi_put_be32(cdb, 6, block_count);
+  if (style == WriteStyle::kStreaming) {
+    cdb[10] = kStreaming;
+  } else if (style == WriteStyle::kVnr) {
+    cdb[10] = kVnr;
+  }
+  return cdb;
+}
+
+std::array<std::byte, kSynchronizeCacheCdbSize> make_synchronize_cache_cdb() {
+  std::array<std::byte, kSynchronizeCacheCdbSize> cdb{};
+  cdb[0] = static_cast<std::byte>(kOpcodeSynchronizeCache);
+  return cdb;
+}
+
+std::array<std::byte, kReserveTrackCdbSize> make_reserve_track_cdb(Lba lba) {
+  constexpr std::byte kReservationByLba{0x01};
+  std::array<std::byte, kReserveTrackCdbSize> cdb{};
+  cdb[0] = static_cast<std::byte>(kOpcodeReserveTrack);
+  cdb[1] = kReservationByLba;
+  scsi_put_be32(cdb, 2, static_cast<std::uint32_t>(lba));
+  return cdb;
+}
+
+std::array<std::byte, kFormatUnitCdbSize> make_format_unit_cdb() {
+  constexpr std::byte kFormatWithDescriptor{0x11};
+  std::array<std::byte, kFormatUnitCdbSize> cdb{};
+  cdb[0] = static_cast<std::byte>(kOpcodeFormatUnit);
+  cdb[1] = kFormatWithDescriptor;
+  return cdb;
+}
+
+std::array<std::byte, kFormatParameterListSize> make_format_parameter_list() {
+  constexpr std::byte kImmed{0x02};
+  constexpr std::byte kFormatDescriptorLength{0x08};
+  std::array<std::byte, kFormatParameterListSize> parameters{};
+  parameters[1] = kImmed;
+  parameters[3] = kFormatDescriptorLength;
+  return parameters;
+}
+
+std::array<std::byte, kRequestSenseCdbSize> make_request_sense_cdb() {
+  std::array<std::byte, kRequestSenseCdbSize> cdb{};
+  cdb[0] = static_cast<std::byte>(kOpcodeRequestSense);
+  cdb[4] = static_cast<std::byte>(kRequestSenseDataSize);
   return cdb;
 }
 
@@ -88,14 +149,19 @@ DeviceSession::DeviceSession(OpticalDevice& device, Statistics& statistics,
                              std::unique_lock<std::mutex> held, MediumWatch& medium,
                              std::uint32_t unit_attention_retry_limit,
                              std::chrono::milliseconds timeout,
-                             std::chrono::milliseconds start_stop_unit_timeout)
+                             std::chrono::milliseconds start_stop_unit_timeout,
+                             RecoveredBlocks& recovered, CachedWrites& cached_writes)
     : device_(device),
       statistics_(statistics),
       held_(std::move(held)),
       medium_(medium),
       ua_budget_(unit_attention_retry_limit),
       timeout_(timeout),
-      start_stop_unit_timeout_(start_stop_unit_timeout) {}
+      start_stop_unit_timeout_(start_stop_unit_timeout),
+      recovered_(recovered),
+      cached_writes_(cached_writes) {}
+
+RecoveredBlocks& DeviceSession::recovered() noexcept { return recovered_; }
 
 std::uint32_t DeviceSession::max_transfer_blocks() const {
   return device_.capabilities().max_transfer_blocks;
@@ -122,6 +188,7 @@ Result<CommandOutcome> DeviceSession::issue_within_budget(std::span<const std::b
   if (is_blocked(medium_, cdb)) {
     return medium_changed_error(std::nullopt, lba);
   }
+  std::uint32_t reissued = 0;
   for (;;) {
     add_counter(statistics_.commands_issued, 1);
     Result<CommandOutcome> outcome = device_.execute(cdb, data, timeout);
@@ -140,6 +207,10 @@ Result<CommandOutcome> DeviceSession::issue_within_budget(std::span<const std::b
     }
 
     const SenseData sense = *completed->sense;
+    if (sense.is_deferred && reissued < kDeferredErrorLimit && cached_writes_.lose()) {
+      ++reissued;
+      continue;
+    }
     if (!is_unit_attention(sense)) {
       return failure_from(sense, lba);
     }
@@ -158,6 +229,9 @@ Result<void> DeviceSession::prepare_retry(std::span<const std::byte> cdb, const 
   if (detects_medium_change(medium_, sense)) {
     medium_.report_change();
     return medium_changed_error(sense, lba);
+  }
+  if (is_power_on_or_reset(sense)) {
+    static_cast<void>(cached_writes_.lose());
   }
   if (!ua_budget_.consume()) {
     return Error{.code = ErrorCode::kUnitAttentionExhausted,
@@ -246,6 +320,36 @@ Result<bool> DeviceSession::can_load_medium() {
     return *outcome.error_if_failed();
   }
   return parse_removable_medium_load(
+      std::span<const std::byte>{buffer}.first(std::min(completed->transferred, buffer.size())));
+}
+
+Result<bool> DeviceSession::can_vnr_write() {
+  const auto cdb = make_single_feature_cdb(kFeatureBdWrite);
+
+  std::array<std::byte, kConfigurationHeaderSize + 8> buffer{};
+  DataBuffer data{.direction = DataBuffer::Direction::kFromDevice, .buffer = buffer};
+
+  Result<CommandOutcome> outcome = issue(cdb, data, std::nullopt);
+  const CommandOutcome* completed = outcome.value_or_null();
+  if (completed == nullptr) {
+    return *outcome.error_if_failed();
+  }
+  return parse_vnr_writing(
+      std::span<const std::byte>{buffer}.first(std::min(completed->transferred, buffer.size())));
+}
+
+Result<bool> DeviceSession::can_stream_write() {
+  const auto cdb = make_single_feature_cdb(kFeatureRealTimeStreaming);
+
+  std::array<std::byte, kConfigurationHeaderSize + 8> buffer{};
+  DataBuffer data{.direction = DataBuffer::Direction::kFromDevice, .buffer = buffer};
+
+  Result<CommandOutcome> outcome = issue(cdb, data, std::nullopt);
+  const CommandOutcome* completed = outcome.value_or_null();
+  if (completed == nullptr) {
+    return *outcome.error_if_failed();
+  }
+  return parse_stream_writing(
       std::span<const std::byte>{buffer}.first(std::min(completed->transferred, buffer.size())));
 }
 
@@ -364,6 +468,47 @@ Result<TrackInformation> DeviceSession::read_track_information(std::uint16_t tra
 
 Result<std::size_t> DeviceSession::read10(Lba lba, std::uint16_t block_count,
                                           std::span<std::byte> out) {
+  const Result<void> checked = check_read(lba, block_count, out.size());
+  const Error* refused = checked.error_if_failed();
+  if (refused != nullptr) {
+    return *refused;
+  }
+  const Lba end = lba + block_count;
+  std::size_t filled = 0;
+  for (Lba at = lba; at < end;) {
+    const std::span<std::byte> rest = out.subspan((at - lba) * kLogicalBlockSize);
+    const std::span<const std::byte> part = recovered_.part_at(at, end);
+    if (!part.empty()) {
+      std::ranges::copy(part, rest.begin());
+      filled += part.size();
+      at += part.size() / kLogicalBlockSize;
+      continue;
+    }
+    const Lba stop = recovered_.next_from(at, end);
+    const Result<std::size_t> read =
+        read_blocks(at, static_cast<std::uint16_t>(stop - at), rest, false);
+    const std::size_t* transferred = read.value_or_null();
+    if (transferred == nullptr) {
+      return *read.error_if_failed();
+    }
+    filled += *transferred;
+    at = stop;
+  }
+  return filled;
+}
+
+Result<std::size_t> DeviceSession::read10_from_medium(Lba lba, std::uint16_t block_count,
+                                                      std::span<std::byte> out) {
+  const Result<void> checked = check_read(lba, block_count, out.size());
+  const Error* refused = checked.error_if_failed();
+  if (refused != nullptr) {
+    return *refused;
+  }
+  return read_blocks(lba, block_count, out, true);
+}
+
+Result<void> DeviceSession::check_read(Lba lba, std::uint16_t block_count,
+                                       std::size_t out_bytes) const {
   // 分割は呼び出し側の責務 (A-11)。ここで黙って切り詰めると、呼び出し側は
   // 読めたバイト数を数えないかぎり欠損に気づけない。
   if (block_count > max_transfer_blocks()) {
@@ -372,16 +517,20 @@ Result<std::size_t> DeviceSession::read10(Lba lba, std::uint16_t block_count,
                  .lba = lba,
                  .detail = "read exceeds the maximum transfer size of the backend"};
   }
-
-  const std::size_t length = static_cast<std::size_t>(block_count) * kLogicalBlockSize;
-  if (out.size() < length) {
+  if (out_bytes < static_cast<std::size_t>(block_count) * kLogicalBlockSize) {
     return Error{.code = ErrorCode::kDeviceIo,
                  .sense = std::nullopt,
                  .lba = lba,
                  .detail = "destination buffer is smaller than the requested transfer"};
   }
+  return {};
+}
 
-  const std::array<std::byte, kRead10CdbSize> cdb = make_read10_cdb(lba, block_count);
+Result<std::size_t> DeviceSession::read_blocks(Lba lba, std::uint16_t block_count,
+                                               std::span<std::byte> out, bool force_unit_access) {
+  const std::size_t length = static_cast<std::size_t>(block_count) * kLogicalBlockSize;
+  const std::array<std::byte, kRead10CdbSize> cdb =
+      make_read10_cdb(lba, block_count, force_unit_access);
   DataBuffer data{.direction = DataBuffer::Direction::kFromDevice, .buffer = out.first(length)};
 
   Result<CommandOutcome> outcome = issue(cdb, data, lba);
@@ -392,6 +541,126 @@ Result<std::size_t> DeviceSession::read10(Lba lba, std::uint16_t block_count,
 
   add_counter(statistics_.bytes_read, completed->transferred);
   return completed->transferred;
+}
+
+Result<void> DeviceSession::write12(Lba lba, std::span<const std::byte> data) {
+  return write_blocks(lba, data, WriteStyle::kNormal);
+}
+
+Result<void> DeviceSession::write12_streaming(Lba lba, std::span<const std::byte> data) {
+  return write_blocks(lba, data, WriteStyle::kStreaming);
+}
+
+Result<void> DeviceSession::write12_vnr(Lba lba, std::span<const std::byte> data) {
+  return write_blocks(lba, data, WriteStyle::kVnr);
+}
+
+Result<void> DeviceSession::write_blocks(Lba lba, std::span<const std::byte> data,
+                                         WriteStyle style) {
+  if (data.size() % kLogicalBlockSize != 0) {
+    return Error{.code = ErrorCode::kDeviceIo,
+                 .sense = std::nullopt,
+                 .lba = lba,
+                 .detail = "write data is not a multiple of the logical block size"};
+  }
+  const std::size_t block_count = data.size() / kLogicalBlockSize;
+  if (block_count > max_transfer_blocks()) {
+    return Error{.code = ErrorCode::kDeviceIo,
+                 .sense = std::nullopt,
+                 .lba = lba,
+                 .detail = "write exceeds the maximum transfer size of the backend"};
+  }
+
+  const std::array<std::byte, kWrite12CdbSize> cdb =
+      make_write12_cdb(lba, static_cast<std::uint32_t>(block_count), style);
+  std::vector<std::byte> outgoing(data.begin(), data.end());
+  DataBuffer buffer{.direction = DataBuffer::Direction::kToDevice, .buffer = outgoing};
+
+  Result<CommandOutcome> outcome = issue(cdb, buffer, lba);
+  cached_writes_.add();
+  const CommandOutcome* completed = outcome.value_or_null();
+  if (completed == nullptr) {
+    return *outcome.error_if_failed();
+  }
+  return {};
+}
+
+Result<void> DeviceSession::synchronize_cache() {
+  const std::array<std::byte, kSynchronizeCacheCdbSize> cdb = make_synchronize_cache_cdb();
+  DataBuffer none{};
+
+  Result<CommandOutcome> outcome = issue(cdb, none, std::nullopt);
+  const bool has_lost = cached_writes_.settle();
+  const CommandOutcome* completed = outcome.value_or_null();
+  if (completed == nullptr) {
+    return *outcome.error_if_failed();
+  }
+  if (has_lost) {
+    return Error{.code = ErrorCode::kDeviceIo,
+                 .sense = std::nullopt,
+                 .lba = std::nullopt,
+                 .detail = "the drive reported that data written earlier was not recorded"};
+  }
+  return {};
+}
+
+Result<void> DeviceSession::reserve_track(Lba lba) {
+  const std::array<std::byte, kReserveTrackCdbSize> cdb = make_reserve_track_cdb(lba);
+  DataBuffer none{};
+
+  Result<CommandOutcome> outcome = issue(cdb, none, lba);
+  const CommandOutcome* completed = outcome.value_or_null();
+  if (completed == nullptr) {
+    return *outcome.error_if_failed();
+  }
+  return {};
+}
+
+Result<void> DeviceSession::format_unit() {
+  const std::array<std::byte, kFormatUnitCdbSize> cdb = make_format_unit_cdb();
+  std::array<std::byte, kFormatParameterListSize> parameters = make_format_parameter_list();
+  DataBuffer buffer{.direction = DataBuffer::Direction::kToDevice, .buffer = parameters};
+
+  Result<CommandOutcome> outcome = issue(cdb, buffer, std::nullopt);
+  const CommandOutcome* completed = outcome.value_or_null();
+  if (completed == nullptr) {
+    return *outcome.error_if_failed();
+  }
+  return {};
+}
+
+Result<DriveSense> DeviceSession::request_sense() {
+  const std::array<std::byte, kRequestSenseCdbSize> cdb = make_request_sense_cdb();
+  std::array<std::byte, kRequestSenseDataSize> response{};
+  DataBuffer buffer{.direction = DataBuffer::Direction::kFromDevice, .buffer = response};
+
+  Result<CommandOutcome> outcome = issue(cdb, buffer, std::nullopt);
+  const CommandOutcome* completed = outcome.value_or_null();
+  if (completed == nullptr) {
+    return *outcome.error_if_failed();
+  }
+  const std::optional<SenseData> sense = parse_sense(response);
+  if (!sense.has_value()) {
+    return Error{.code = ErrorCode::kDeviceIo,
+                 .sense = std::nullopt,
+                 .lba = std::nullopt,
+                 .detail = "REQUEST SENSE did not return fixed format sense data"};
+  }
+  return DriveSense{.sense = *sense, .progress = parse_progress_indication(response)};
+}
+
+Result<FormatCapacity> DeviceSession::read_format_capacities() {
+  const std::array<std::byte, kGetConfigurationCdbSize> cdb =
+      make_parameter_cdb(kOpcodeReadFormatCapacities, kFormatCapacitiesResponseSize);
+  std::array<std::byte, kFormatCapacitiesResponseSize> response{};
+  DataBuffer buffer{.direction = DataBuffer::Direction::kFromDevice, .buffer = response};
+
+  Result<CommandOutcome> outcome = issue(cdb, buffer, std::nullopt);
+  const CommandOutcome* completed = outcome.value_or_null();
+  if (completed == nullptr) {
+    return *outcome.error_if_failed();
+  }
+  return parse_format_capacity(response);
 }
 
 DeviceIoLock::DeviceIoLock(OpticalDevice& device, Statistics& statistics, Logger& logger)
@@ -416,7 +685,9 @@ DeviceSession DeviceIoLock::begin_session(std::string_view purpose) {
                        medium_,
                        config_.unit_attention_retry_limit,
                        config_.timeout,
-                       config_.start_stop_unit_timeout};
+                       config_.start_stop_unit_timeout,
+                       recovered_,
+                       cached_writes_};
 }
 
 void DeviceIoLock::record_wait(std::uint64_t waited_us, std::string_view purpose) {
@@ -444,4 +715,4 @@ LockWaitStats DeviceIoLock::wait_statistics() const {
   return wait_stats_;
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

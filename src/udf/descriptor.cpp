@@ -1,4 +1,4 @@
-#include "blurayfs/udf/descriptor.hpp"
+#include "rurifs/udf/descriptor.hpp"
 
 #include <algorithm>
 #include <array>
@@ -12,12 +12,12 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/udf/byte_reader.hpp"
-#include "blurayfs/udf/crc_ccitt.hpp"
-#include "blurayfs/udf/osta_compressed_unicode.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/udf/byte_reader.hpp"
+#include "rurifs/udf/crc_ccitt.hpp"
+#include "rurifs/udf/osta_compressed_unicode.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 using DescriptorPtr = std::unique_ptr<Descriptor>;
@@ -25,7 +25,7 @@ using ParseResult = Result<DescriptorPtr>;
 
 // --- Descriptor Tag -----------------------------------------------------------
 
-constexpr std::size_t kTagSize = 16;
+constexpr std::size_t kTagSize = kDescriptorTagSize;
 constexpr std::size_t kTagChecksumOffset = 4;
 constexpr std::uint16_t kMinDescriptorVersion = 2;
 constexpr std::uint16_t kMaxDescriptorVersion = 3;
@@ -37,14 +37,13 @@ constexpr std::size_t kPvdVolumeSetIdentifierSize = 128;
 constexpr std::size_t kLogicalVolumeIdentifierSize = 128;
 
 constexpr std::size_t kLvdBaseSize = 440;
+constexpr std::size_t kPartitionHeaderOffset = 56;
+constexpr std::size_t kUnallocatedSpaceBitmapOffset = 8;
 constexpr std::size_t kLvdPartitionMapTypeTwoIdOffset = 4;
 constexpr std::uint8_t kPartitionMapTypeOne = 1;
 constexpr std::uint8_t kPartitionMapTypeTwo = 2;
 // Type / Length の 2 バイトを読める最小長。これを下回ると次のマップへ進めない。
 constexpr std::uint8_t kMinPartitionMapLength = 2;
-
-// Metadata Partition Map の識別子。
-constexpr std::string_view kMetadataPartitionIdentifier = "*UDF Metadata Partition";
 
 constexpr std::size_t kMetadataFileLocationOffset = 40;
 constexpr std::size_t kMetadataMirrorFileLocationOffset = 44;
@@ -67,6 +66,7 @@ constexpr std::uint32_t kLvidImplementationUseSize = 46;
 constexpr std::size_t kFsdFileSetIdentifierSize = 32;
 
 // --- File Identifier Descriptor (Tag 257) --------------------------------------
+constexpr std::size_t kFidIcbUniqueIdOffset = 32;
 // Implementation Use が始まる位置（固定ヘッダの直後）。
 constexpr std::size_t kFidImplementationUseOffset = 38;
 
@@ -74,7 +74,7 @@ constexpr std::size_t kFidImplementationUseOffset = 38;
 constexpr std::size_t kUseBaseSize = 40;
 
 // --- Space Bitmap Descriptor (Tag 264) ------------------------------------------
-constexpr std::size_t kSbdBaseSize = 24;
+constexpr std::size_t kSbdBaseSize = SpaceBitmapDescriptor::kHeaderSize;
 
 // --- Partition Integrity Entry (Tag 265) ----------------------------------------
 constexpr std::size_t kPieImplementationIdOffset = 224;
@@ -188,6 +188,11 @@ class FieldReader {
     return stamp;
   }
 
+  template <std::size_t N>
+  void fill(std::array<std::uint8_t, N>& out) {
+    copy_into(out, bytes(N));
+  }
+
   [[nodiscard]] const Error* error_if_failed() const noexcept { return status_.error_if_failed(); }
 
  private:
@@ -288,6 +293,9 @@ ParseResult parse_implementation_use_volume(const DescriptorTag& tag, ByteReader
   // 52..115 は LVI Charset (charspec 64)。M1 では CS0 固定として扱い読み飛ばす。
   fields.seek(116);
   descriptor->logical_volume_identifier = fields.dstring(kLogicalVolumeIdentifierSize);
+  // 244..351 は LV Info1〜3。
+  fields.seek(352);
+  descriptor->lv_info_implementation_id = fields.entity_id();
 
   const Error* failure = fields.error_if_failed();
   if (failure != nullptr) {
@@ -305,12 +313,16 @@ ParseResult parse_partition(const DescriptorTag& tag, ByteReader& reader) {
   descriptor->partition_flags = fields.le16();
   descriptor->partition_number = fields.le16();
   descriptor->partition_contents = fields.entity_id();
-  // 56..183 は Partition Contents Use。partition の種類ごとの内容で、M1 では使わない。
-  fields.seek(184);
+  fields.fill(descriptor->partition_contents_use);
   descriptor->access_type = fields.le32();
   descriptor->starting_location = fields.le32();
   descriptor->length = fields.le32();
   descriptor->implementation_id = fields.entity_id();
+  fields.seek(kPartitionHeaderOffset);
+  descriptor->unallocated_space_table_length = fields.le32();
+  fields.seek(kPartitionHeaderOffset + kUnallocatedSpaceBitmapOffset);
+  descriptor->unallocated_space_bitmap_length = fields.le32();
+  descriptor->unallocated_space_bitmap_position = fields.le32();
 
   const Error* failure = fields.error_if_failed();
   if (failure != nullptr) {
@@ -567,6 +579,8 @@ ParseResult parse_file_identifier(const DescriptorTag& tag, ByteReader& reader) 
   descriptor->file_characteristics = fields.u8();
   const std::uint8_t length_of_file_identifier = fields.u8();
   descriptor->icb = fields.long_ad_location();
+  fields.seek(kFidIcbUniqueIdOffset);
+  descriptor->icb_unique_id = fields.le32();
   const std::uint16_t length_of_implementation_use = fields.le16();
 
   const Error* header = fields.error_if_failed();
@@ -841,17 +855,6 @@ constexpr std::array<DescriptorParserEntry, 20> kParsers{{
     {.tag_identifier = ExtendedFileEntry::kTagId, .parse = parse_extended_file_entry},
 }};
 
-std::uint8_t compute_tag_checksum(std::span<const std::byte> raw) noexcept {
-  unsigned int sum = 0;
-  for (std::size_t index = 0; index < kTagSize; ++index) {
-    if (index == kTagChecksumOffset) {
-      continue;
-    }
-    sum += std::to_integer<unsigned int>(raw[index]);
-  }
-  return static_cast<std::uint8_t>(sum & 0xFFU);
-}
-
 Result<void> verify_descriptor_crc(std::span<const std::byte> raw, const DescriptorTag& tag) {
   // 長さ 0 は「CRC を記録していない」を意味する。検証しない。
   if (tag.descriptor_crc_length == 0) {
@@ -877,6 +880,17 @@ Result<void> verify_descriptor_crc(std::span<const std::byte> raw, const Descrip
 
 }  // namespace
 
+std::uint8_t compute_tag_checksum(std::span<const std::byte, kDescriptorTagSize> tag) noexcept {
+  unsigned int sum = 0;
+  for (std::size_t index = 0; index < kTagSize; ++index) {
+    if (index == kTagChecksumOffset) {
+      continue;
+    }
+    sum += std::to_integer<unsigned int>(tag[index]);
+  }
+  return static_cast<std::uint8_t>(sum & 0xFFU);
+}
+
 Result<DescriptorTag> DescriptorFactory::verify_tag(std::span<const std::byte> raw,
                                                     Lba expected_lba) {
   ByteReader reader{raw};
@@ -896,7 +910,7 @@ Result<DescriptorTag> DescriptorFactory::verify_tag(std::span<const std::byte> r
     return *failure;
   }
 
-  if (compute_tag_checksum(raw) != checksum) {
+  if (compute_tag_checksum(raw.first<kDescriptorTagSize>()) != checksum) {
     return Error{.code = ErrorCode::kBadTagChecksum,
                  .sense = std::nullopt,
                  .lba = std::nullopt,
@@ -957,4 +971,4 @@ std::optional<std::uint64_t> DescriptorFactory::recover_record_length(
   return (record_length + 3) & ~std::uint64_t{3};
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

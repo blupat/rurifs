@@ -1,7 +1,7 @@
 {
-  "name": "blurayfs",
+  "name": "rurifs",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
-  "workspaceFolder": "/workspaces/blurayfs",
+  "workspaceFolder": "/workspaces/rurifs",
   "features": {
     "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}
   },

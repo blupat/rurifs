@@ -1,15 +1,16 @@
-#include "blurayfs/udf/osta_compressed_unicode.hpp"
+#include "rurifs/udf/osta_compressed_unicode.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cstddef>
 #include <initializer_list>
 #include <string>
+#include <string_view>
 #include <vector>
 
-#include "blurayfs/common/error.hpp"
+#include "rurifs/common/error.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 std::vector<std::byte> bytes_of(std::initializer_list<int> values) {
@@ -213,5 +214,181 @@ TEST(OstaCompressedUnicodeTest, RejectsUnsupportedCompressionIdsOtherThan254And2
   }
 }
 
+void expect_encoded(std::string_view text, const std::vector<std::byte>& expected) {
+  const Result<std::vector<std::byte>> result = OstaCompressedUnicode::encode_cs0(text);
+  const std::vector<std::byte>* encoded = result.value_or_null();
+  ASSERT_NE(encoded, nullptr);
+  EXPECT_EQ(*encoded, expected);
+}
+
+void expect_invalid_text(std::string_view text) {
+  const Result<std::vector<std::byte>> result = OstaCompressedUnicode::encode_cs0(text);
+  const Error* error = result.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kInvalidOption);
+}
+
+// TU-15-17
+TEST(OstaCompressedUnicodeTest, EncodesAsciiWithCompressionId8) {
+  // When / Then
+  expect_encoded("AB", bytes_of({8, 'A', 'B'}));
+}
+
+// TU-15-18
+TEST(OstaCompressedUnicodeTest, EncodesLatin1WithCompressionId8) {
+  // When / Then
+  expect_encoded(utf8_of({0xC3, 0xA9}), bytes_of({8, 0xE9}));
+}
+
+// TU-15-19
+TEST(OstaCompressedUnicodeTest, EncodesBeyondLatin1WithCompressionId16) {
+  // When / Then
+  expect_encoded(utf8_of({0xE3, 0x81, 0x82}), bytes_of({16, 0x30, 0x42}));
+}
+
+// TU-15-20
+TEST(OstaCompressedUnicodeTest, EncodesSupplementaryPlaneAsASurrogatePair) {
+  // When / Then
+  expect_encoded(utf8_of({0xF0, 0x9F, 0x98, 0x80}), bytes_of({16, 0xD8, 0x3D, 0xDE, 0x00}));
+}
+
+// TU-15-21
+TEST(OstaCompressedUnicodeTest, EncodesEmptyTextAsNoBytes) {
+  // When / Then
+  expect_encoded("", {});
+}
+
+// TU-15-22
+TEST(OstaCompressedUnicodeTest, RejectsAnInvalidLeadByte) {
+  // When / Then
+  expect_invalid_text(utf8_of({0xFF}));
+}
+
+// TU-15-23
+TEST(OstaCompressedUnicodeTest, RejectsTextEndingInsideASequence) {
+  // When / Then
+  expect_invalid_text(utf8_of({0xE3, 0x81}));
+}
+
+// TU-15-24
+TEST(OstaCompressedUnicodeTest, RejectsAnInvalidContinuationByte) {
+  // When / Then
+  expect_invalid_text(utf8_of({0xE3, 0x41, 0x41}));
+}
+
+// TU-15-25
+TEST(OstaCompressedUnicodeTest, RejectsAnOverlongSequence) {
+  // When / Then
+  expect_invalid_text(utf8_of({0xC0, 0x80}));
+}
+
+// TU-15-26
+TEST(OstaCompressedUnicodeTest, RejectsASurrogateCodePoint) {
+  // When / Then
+  expect_invalid_text(utf8_of({0xED, 0xA0, 0x80}));
+}
+
+// TU-15-27
+TEST(OstaCompressedUnicodeTest, RejectsACodePointBeyondUnicode) {
+  // When / Then
+  expect_invalid_text(utf8_of({0xF4, 0x90, 0x80, 0x80}));
+}
+
+// TU-15-28
+TEST(OstaCompressedUnicodeTest, EncodesADstringThatDecodesBack) {
+  // When
+  const Result<std::vector<std::byte>> result = OstaCompressedUnicode::encode_dstring("AB", 8);
+
+  // Then
+  const std::vector<std::byte>* field = result.value_or_null();
+  ASSERT_NE(field, nullptr);
+  ASSERT_EQ(field->size(), 8U);
+  EXPECT_EQ(field->back(), std::byte{3});
+  const Result<std::string> decoded = OstaCompressedUnicode::decode_dstring(*field);
+  ASSERT_NE(decoded.value_or_null(), nullptr);
+  EXPECT_EQ(*decoded.value_or_null(), "AB");
+}
+
+// TU-15-29
+TEST(OstaCompressedUnicodeTest, EncodesAnEmptyDstringAsAllZeros) {
+  // When
+  const Result<std::vector<std::byte>> result = OstaCompressedUnicode::encode_dstring("", 4);
+
+  // Then
+  const std::vector<std::byte>* field = result.value_or_null();
+  ASSERT_NE(field, nullptr);
+  EXPECT_EQ(*field, std::vector<std::byte>(4, std::byte{0}));
+}
+
+// TU-15-30
+TEST(OstaCompressedUnicodeTest, RejectsADstringThatFillsTheField) {
+  // When
+  const Result<std::vector<std::byte>> result = OstaCompressedUnicode::encode_dstring("ABC", 4);
+
+  // Then
+  const Error* error = result.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kInvalidOption);
+}
+
+// TU-15-31
+TEST(OstaCompressedUnicodeTest, RejectsADstringThatIsNotUtf8) {
+  // When
+  const Result<std::vector<std::byte>> result =
+      OstaCompressedUnicode::encode_dstring(utf8_of({0xFF}), 8);
+
+  // Then
+  const Error* error = result.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kInvalidOption);
+}
+
+// TU-15-32
+TEST(OstaCompressedUnicodeTest, EncodesADstringOneByteSmallerThanTheField) {
+  // When
+  const Result<std::vector<std::byte>> result = OstaCompressedUnicode::encode_dstring("ABC", 5);
+
+  // Then
+  const std::vector<std::byte>* field = result.value_or_null();
+  ASSERT_NE(field, nullptr);
+  EXPECT_EQ(field->back(), std::byte{4});
+}
+
+// TU-15-33
+TEST(OstaCompressedUnicodeTest, EncodesADstringOf255Bytes) {
+  // When
+  const Result<std::vector<std::byte>> result =
+      OstaCompressedUnicode::encode_dstring(std::string(254, 'A'), 512);
+
+  // Then
+  const std::vector<std::byte>* field = result.value_or_null();
+  ASSERT_NE(field, nullptr);
+  EXPECT_EQ(field->back(), std::byte{255});
+}
+
+// TU-15-34
+TEST(OstaCompressedUnicodeTest, RejectsADstringThatDoesNotFitTheLengthByte) {
+  // When
+  const Result<std::vector<std::byte>> result =
+      OstaCompressedUnicode::encode_dstring(std::string(255, 'A'), 512);
+
+  // Then
+  const Error* error = result.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kInvalidOption);
+}
+
+// TU-15-35
+TEST(OstaCompressedUnicodeTest, RejectsAByteOrderMark) {
+  // When / Then
+  expect_invalid_text(utf8_of({0xEF, 0xBB, 0xBF}));
+}
+
+// TU-15-36
+TEST(OstaCompressedUnicodeTest, RejectsASwappedByteOrderMark) {
+  // When / Then
+  expect_invalid_text(utf8_of({0xEF, 0xBF, 0xBE}));
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

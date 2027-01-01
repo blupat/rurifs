@@ -1,28 +1,31 @@
 #include <iostream>
+#include <memory>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/result.hpp"
-#include "blurayfs/device/system_calls.hpp"
-#include "blurayfs/dump/dump_cli.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/result.hpp"
+#include "rurifs/device/device_opener.hpp"
+#include "rurifs/device/system_calls.hpp"
+#include "rurifs/dump/dump_cli.hpp"
 
 int main(int argc, char** argv) {
-  const blurayfs::Result<blurayfs::ParsedCommand> command = blurayfs::DumpCli::parse(argc, argv);
-  const blurayfs::ParsedCommand* parsed = command.value_or_null();
+  const rurifs::Result<rurifs::ParsedCommand> command = rurifs::DumpCli::parse(argc, argv);
+  const rurifs::ParsedCommand* parsed = command.value_or_null();
   if (parsed == nullptr) {
-    const blurayfs::Error& error = *command.error_if_failed();
-    std::cerr << "blurayfs-dump: " << error.detail << "\n\n";
-    blurayfs::DumpCli::write_usage(std::cerr);
-    return blurayfs::kExitFailure;
+    const rurifs::Error& error = *command.error_if_failed();
+    std::cerr << "rurifs-dump: " << error.detail << "\n\n";
+    rurifs::DumpCli::write_usage(std::cerr);
+    return rurifs::kExitFailure;
   }
   if (parsed->help_requested) {
-    blurayfs::DumpCli::write_usage(std::cout);
-    return blurayfs::kExitSuccess;
+    rurifs::DumpCli::write_usage(std::cout);
+    return rurifs::kExitSuccess;
   }
   if (parsed->version_requested) {
-    blurayfs::DumpCli::write_version(std::cout);
-    return blurayfs::kExitSuccess;
+    rurifs::DumpCli::write_version(std::cout);
+    return rurifs::kExitSuccess;
   }
-  blurayfs::PosixSystemCalls calls;
-  blurayfs::DumpCli cli(calls);
+  rurifs::PosixSystemCalls calls;
+  const std::unique_ptr<rurifs::DeviceOpener> opener = rurifs::make_device_opener(calls);
+  rurifs::DumpCli cli(*opener);
   return cli.run(parsed->options, std::cout, std::cerr);
 }

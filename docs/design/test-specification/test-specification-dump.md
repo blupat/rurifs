@@ -1,7 +1,7 @@
-# テスト仕様書: blurayfs-dump
+# テスト仕様書: rurifs-dump
 
 本書は [test-specification.md](../test-specification.md) のサブドキュメントであり、
-blurayfs-dumpに属する対象クラスのユニットテストの観点を定める。
+rurifs-dumpに属する対象クラスのユニットテストの観点を定める。
 
 番号体系とテスト方針は親文書を参照する。
 どう検証するか（手順）はテストコードが定め、本書には書かない。
@@ -122,6 +122,12 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 | TU-19-66 | 値を持たない（無効な日時の）フィールドを含む `annotated` | `render()` を呼ぶ | そのフィールドの値を `(invalid)` と出す |
 | TU-19-67 | 同じ LBA に offset 0 と offset 40 の 2 つの要素を持つ `annotated` | `render()` を呼ぶ | 2 つ目の見出しを `LBA <n> +0028: <種類>` とし、そのフィールドのバイト列をブロックの中の位置から出す |
 | TU-19-68 | `--hexdump --annotate` で `annotated` が `std::nullopt` の `DumpResult` | `render()` を呼ぶ | `[Annotated dump]` の見出しの下に `  (not read)` を出し、`[Hex dump]` を出さない |
+| TU-19-69 | `capacity` に回収不能 1,048,576・パディング 262,144・ファイル 4・エクステント合計 6・最大 3 を持つ `DumpResult`、`--section=capacity` | `render()` を呼ぶ | `[Capacity]` の下に回収不能とパディングのバイト数、エクステント数の平均 `1.50` と最大 `3`（ファイル 4 件）を出す |
+| TU-19-70 | `capacity` が `std::nullopt` の `DumpResult`、`--section=capacity` | `render()` を呼ぶ | `[Capacity]` の下に `(BD-R only)` の 1 行だけを出す |
+| TU-19-73 | `capacity` が `std::nullopt` で、媒体が BD-R の `DumpResult`、`--section=capacity` | `render()` を呼ぶ | `[Capacity]` の下に `(not read)` の 1 行だけを出す |
+| TU-19-74 | `capacity` が `std::nullopt` で、`media` も `std::nullopt` の `DumpResult`、`--section=capacity` | `render()` を呼ぶ | `[Capacity]` の下に `(BD-R only)` の 1 行だけを出す |
+| TU-19-71 | `capacity` のファイルが 0 件の `DumpResult`、`--section=capacity` | `render()` を呼ぶ | エクステント数の平均を `0.00` と出し、クラッシュしない |
+| TU-19-72 | `capacity` を持つ `DumpResult`、`--section=summary` | `render()` を呼ぶ | `[Capacity]` を出さない |
 
 > **番号 TU-19-48 は欠番とし、再利用しない。**層数の取得と READ DISC STRUCTURE の発行を削除した（functional-design-device.md「MediaInfo / identify_media」）。
 
@@ -129,9 +135,8 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 
 | # | 前提条件/入力値 | シナリオ | 期待結果 |
 |---|----------------|---------|---------|
-| TU-20-01 | `layout` を持つ `DumpResult` | `render()` を呼ぶ | `schema_version` が 4 |
-| TU-20-02 | イメージファイル対象 | `render()` を呼ぶ | `source.kind` が `"image"`、`source.path` が対象パス |
-| TU-20-03 | 実デバイス対象 | `render()` を呼ぶ | `source.kind` が `"device"` |
+| TU-20-01 | `layout` を持つ `DumpResult` | `render()` を呼ぶ | `schema_version` が 5 |
+| TU-20-02 | イメージファイル対象 | `render()` を呼ぶ | `source.path` が対象パスで、`source` は `path` だけを持つ |
 | TU-20-04 | `layout` を持つ | `render()` を呼ぶ | `media` に `type` / `total_blocks` / `disc_status` が出て、`layers` のキーは出ない |
 | TU-20-05 | VRS を持つ | `render()` を呼ぶ | `volume_recognition_sequence` が `lba` / `identifier` の配列になる |
 | TU-20-06 | AVDP を持つ | `render()` を呼ぶ | `anchors` に `lba` / `main_vds` / `reserve_vds` が出る |
@@ -187,6 +192,11 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 | TU-20-57 | 値を持たない（無効な日時の）フィールドを含む `annotated` | `render()` を呼ぶ | そのフィールドの `value` が `null` |
 | TU-20-58 | offset 40 の要素を持つ `annotated` | `render()` を呼ぶ | 要素の `offset` が 40 で、`bytes_hex` がブロックの中の位置のバイト列 |
 | TU-20-59 | `--hexdump --annotate` で `annotated` が `std::nullopt` の `DumpResult` | `render()` を呼ぶ | `annotated` が `null` で出る |
+| TU-20-60 | `capacity` に回収不能 1,048,576・パディング 262,144・ファイル 4・エクステント合計 6・最大 3 を持つ `DumpResult`、`--section=capacity` | `render()` を呼ぶ | `capacity` が `unrecoverable_bytes`・`padding_bytes`・`files`（4）・`extents`（6）・`extents_max`（3）を持つ。経路別の項目を持たない |
+| TU-20-61 | `capacity` が `std::nullopt` の `DumpResult`、`--section=capacity` | `render()` を呼ぶ | `capacity` が `null` で出る |
+| TU-20-62 | `capacity` を持つ `DumpResult`、`--section=summary` | `render()` を呼ぶ | `capacity` のキーを出さない |
+
+> **番号 TU-20-03 は欠番とし、再利用しない。**`source.kind` を削除した。テスト用でないプログラムは対象がイメージかデバイスかを知らない（PRD F-06。architecture.md A-25）。
 
 > **番号 TU-20-44 は欠番とし、再利用しない。**層数の取得と READ DISC STRUCTURE の発行を削除した（functional-design-device.md「MediaInfo / identify_media」）。
 
@@ -196,10 +206,9 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 |---|----------------|---------|---------|
 | TU-21-30 | `Section` の全列挙値 | `to_string()` を呼ぶ | CLI の指定名と同じ綴りの ASCII 文字列を返す |
 | TU-21-115 | `Section` の全列挙値 | `to_string()` を呼ぶ | 綴りがすべて異なる |
-| TU-21-31 | 範囲外の値を `Section` / `TargetKind` へキャスト | `to_string()` を呼ぶ | 既定の文字列 `unknown` を返す |
+| TU-21-31 | 範囲外の値を `Section` へキャスト | `to_string()` を呼ぶ | 既定の文字列 `unknown` を返す |
 | TU-21-32 | `Section` の全列挙値の綴り | `parse_section()` を呼ぶ | 元の列挙値に戻る |
 | TU-21-33 | 未知の綴り | `parse_section()` を呼ぶ | `std::nullopt` を返す |
-| TU-21-36 | `TargetKind` の全列挙値 | `to_string()` を呼ぶ | `image` / `device` を返す |
 | TU-21-37 | `PartitionMapKind` の全列挙値 | `is_mapped()` を呼ぶ | 物理 / メタデータのみ `true` を返す（Virtual / Sparable Partitionは非サポート） |
 | TU-21-38 | 範囲外の値を `PartitionMapKind` へキャスト | `is_mapped()` を呼ぶ | `false` を返す |
 | TU-21-39 | バイト列 `00 0f a0 ff` | `to_hex()` を呼ぶ | `000fa0ff` を返す（小文字・区切りなし） |
@@ -210,6 +219,8 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 | TU-21-56 | 2024-06-01 10:05:09 UTC と 1900-01-02 00:00:00 UTC | `format_iso8601()` を呼ぶ | `2024-06-01T10:05:09Z` / `1900-01-02T00:00:00Z` を返す |
 | TU-21-84 | 0000-01-01 00:00:00 UTC と 10000-01-01 00:00:00 UTC | `format_iso8601()` を呼ぶ | `0000-01-01T00:00:00Z` / `10000-01-01T00:00:00Z` を返す |
 | TU-21-67 | 値 `0100644` / `0040755` と桁数 6 | `to_octal()` を呼ぶ | `100644` / `040755` を返す（種別ビットが落ちない） |
+
+> **番号 TU-21-36 は欠番とし、再利用しない。**`TargetKind` を削除した（TU-20-03 と同じ理由）。
 
 > **番号 TU-21-34 / TU-21-35 は欠番とし、再利用しない。**`is_supported()` は M2-c で
 > 全区間が `true` を返すようになり、判定の役に立たなくなったため関数ごと削除した。
@@ -228,10 +239,10 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 
 | # | 前提条件/入力値 | シナリオ | 期待結果 |
 |---|----------------|---------|---------|
-| TU-21-01 | `["blurayfs-dump", "img"]` | `parse()` を呼ぶ | `target == "img"`、`section == kSummary`、`format == kText`、`exclusive == true` |
+| TU-21-01 | `["rurifs-dump", "img"]` | `parse()` を呼ぶ | `target == "img"`、`section == kSummary`、`format == kText`、`exclusive == true` |
 | TU-21-02 | `--format=json` | `parse()` を呼ぶ | `format == kJson` |
 | TU-21-03 | `--format=xml` | `parse()` を呼ぶ | `kInvalidOption` を返し、`detail` に許容値を含む |
-| TU-21-04 | `--section=vrs` / `anchor` / `vds` / `summary` / `partition` / `fileset` / `tree` / `xattr` | `parse()` を呼ぶ | 対応する `Section` になる |
+| TU-21-04 | `--section=vrs` / `anchor` / `vds` / `summary` / `partition` / `fileset` / `tree` / `xattr` / `capacity` | `parse()` を呼ぶ | 対応する `Section` になる |
 | TU-21-05 | `--section=xattr` | `parse()` を呼ぶ | 拒否されず `section == kXattr` になる |
 | TU-21-06 | `--section=bogus` | `parse()` を呼ぶ | `kInvalidOption` を返す |
 | TU-21-07 | `--hexdump --lba=10 --count=2` | `parse()` を呼ぶ | `hexdump` に `lba == 10` / `count == 2` が入る |
@@ -268,13 +279,14 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 | TU-21-110 | `--version` / `-V` | `parse()` を呼ぶ | 対象なしで成功し、版の要求が立つ |
 | TU-21-111 | `--version --section=bogus` | `parse()` を呼ぶ | `kInvalidOption` を返す |
 | TU-21-114 | `-V --section=tree img` | `parse()` を呼ぶ | 成功し、版の要求が立つ（ほかの正しいオプション・対象と一緒でもよい） |
+| TU-21-119 | `--section=capacity --path=/` | `parse()` を呼ぶ | `kInvalidOption` を返す |
 
 ### write_usage / write_version
 
 | # | 前提条件/入力値 | シナリオ | 期待結果 |
 |---|----------------|---------|---------|
 | TU-21-112 | 引数なし | `write_usage()` を呼ぶ | `-h, --help` と `-V, --version` の行、使い方の 2 行目を含む |
-| TU-21-113 | 引数なし | `write_version()` を呼ぶ | `blurayfs-dump <CMake の版>` の 1 行 |
+| TU-21-113 | 引数なし | `write_version()` を呼ぶ | `rurifs-dump <CMake の版>` の 1 行 |
 
 ### 色付けの決定
 
@@ -285,14 +297,11 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 | TU-21-21 | 非 TTY | 色付け判定を行う | `false` |
 | TU-21-22 | `--format=json` | 色付け判定を行う | 常に `false` |
 
-### is_block_device_path
-
-| # | 前提条件/入力値 | シナリオ | 期待結果 |
-|---|----------------|---------|---------|
-| TU-21-46 | 通常ファイル | `is_block_device_path()` を呼ぶ | `false`（イメージとして扱う） |
-| TU-21-116 | 存在しないパス | `is_block_device_path()` を呼ぶ | `false`（イメージとして扱う） |
+> **番号 TU-21-46 / TU-21-116 は欠番とし、再利用しない。**`is_block_device_path()` を削除した。対象を開く `DeviceOpener` が実装ごとに開き方を決め、`DumpCli` は対象の種別を判定しない（PRD F-06。architecture.md A-25）。
 
 ### run
+
+イメージファイルを対象にする行は `ImageDeviceOpener` を、デバイスノードを対象にする行は `FakeSystemCalls` を渡した `ScsiDeviceOpener` を `DumpCli` へ渡す。
 
 | # | 前提条件/入力値 | シナリオ | 期待結果 |
 |---|----------------|---------|---------|
@@ -303,7 +312,7 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 | TU-21-27 | `--format=json` の正常イメージ | `run()` を呼ぶ | 0 を返し、JSON を出力する |
 | TU-21-28 | `--hexdump --lba=0` の正常イメージ | `run()` を呼ぶ | 0 を返し、16 進ダンプを出力する |
 | TU-21-29 | `--hexdump` で範囲外 LBA | `run()` を呼ぶ | 3 を返し、読み出し失敗を記録する |
-| TU-21-47 | 実デバイスとみなす対象、`FakeSystemCalls` を注入 | `run()` を呼ぶ | `ScsiOpticalDevice` 経由で読み、3 を返す |
+| TU-21-47 | `FakeSystemCalls` を渡した `ScsiDeviceOpener` | `run()` を呼ぶ | `ScsiOpticalDevice` 経由で読み、3 を返す |
 | TU-21-48 | デバイスノードを開けない (`open` が -1) | `run()` を呼ぶ | 1 を返し、stderr にメッセージを出す |
 | TU-21-51 | 正常なイメージ、`--section=summary` | `run()` を呼ぶ | 0 を返し、`Media` 行に識別した種別と状態を出力する |
 | TU-21-52 | 正常なイメージ、`--section=summary` | `run()` を呼ぶ | 0 を返し、`Recorded` 行に記録済み終端を出力する |
@@ -327,6 +336,7 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 | TU-21-97 | SRM-POW の 2 つのクローズドセッションを答え、READ TRACK INFORMATION だけが失敗する偽ドライブ | `--session=2` で `run()` を呼ぶ | 終了ステータス 1、標準エラーにセッションの一覧を読めなかった理由が出て、`no such session` は出ない |
 | TU-21-98 | ブランクの媒体（Disc Status が空）を答える偽ドライブ | `--section=summary` で `run()` を呼ぶ | 終了ステータス 3。テキストに Media・Disc status・Format（blank medium）・Session を出し、VRS の見出しの下に `(not read)` を出す。JSON の `media` に値が出る |
 | TU-21-117 | Current Profile が 0010h（DVD-ROM）を答える偽ドライブ | `--section=summary` で `run()` を呼ぶ | 終了ステータス 3。テキストに `Media       : DVD` と `Format      : not supported (not a Blu-ray disc)` を出し、VRS 以降を `(not read)` と出す |
+| TU-21-118 | 書式の誤った状態のファイルを隣に置いたイメージ | `run()` を呼ぶ | 終了ステータス 1、標準エラーに `device_io` が出る（状態のファイルを読んで開く） |
 | TU-21-99 | VRS を持ち AVDP を持たないイメージ | `--section=vrs`、`--section=anchor --format=json` で `run()` を呼ぶ | どちらも終了ステータス 3。`vrs` は VRS の並びを出し、JSON の `anchors` は `null`、`format_support` の理由は AVDP が無いこと |
 | TU-21-100 | VDS を持たないイメージ（AVDP は読める） | `--section=summary --format=json` で `run()` を呼ぶ | 終了ステータス 3。`anchors` に値が出て、`primary_volume_descriptor` は `null`、`format_support` は `null`（判定しない） |
 | TU-21-101 | READ(10) がすべて失敗する偽ドライブ（VRS を読み終えられない） | `--section=summary --format=json` で `run()` を呼ぶ | 終了ステータス 3。`volume_recognition_sequence` が `null`、`format_support` が `null`（判定しない） |
@@ -335,6 +345,12 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 | TU-21-106 | 256 の AVDP の CRC を壊したイメージに `--hexdump --annotate --lba=256` | `run()` を呼ぶ | 終了ステータス 3。フィールドの行が出て、`parse_failures` にその descriptor 名で記録される |
 | TU-21-107 | 既定のイメージの外の LBA に `--hexdump --annotate` | `run()` を呼ぶ | 終了ステータス 3。`[Annotated dump]` の下に `(not read)` が出る |
 | TU-21-108 | 既定のイメージの LBA 94（ルートの中身）の 2 つ目の FID の名前を壊した（タグと CRC は合う）イメージに `--hexdump --annotate --lba=94` | `run()` を呼ぶ | 終了ステータス 3。`parse_failures` に `FileIdentifierDescriptor` で記録され、3 つ目の FID の名前 `"DIR"` が出る |
+| TU-21-120 | 論理フォーマットを終えた仮想 BD-R に、ファイルを書いて書き換えたもの。`--section=capacity --format=json` | `run()` を呼ぶ | 終了ステータス 0。`capacity` の回収不能が、書き換え前の領域の ECC ブロックの分以上になる |
+| TU-21-121 | 論理フォーマットした仮想 BD-R のファイルに 5,000 バイトを書いたもの | `run()` を呼ぶ | `capacity` のパディングが書く前より、そのファイルの使っていない論理ブロック（29 個）の分以上増え、ファイルが 1 つになる |
+| TU-21-122 | 論理フォーマットを終えた直後の仮想 BD-R | `run()` を呼ぶ | `capacity` の回収不能が 0。パディングは、Metadata File・Mirror の File Entry の ECC ブロックの残り（31 論理ブロック × 2）のバイト数 |
+| TU-21-123 | 既定の検証用イメージ（BD-RE）に `--section=capacity --format=json` | `run()` を呼ぶ | 終了ステータス 0。`capacity` が `null`。発行したコマンドの数が、`--section=fileset` より少ない（File Set を読まない） |
+| TU-21-124 | READ TRACK INFORMATION が失敗する BD-R に `--section=capacity` | `run()` を呼ぶ | 終了ステータス 3。`CapacityRange` の失敗が記録され、`capacity` を持たない |
+| TU-21-125 | 仮想 BD-R に、ファイルを書いて `PUNCH_HOLE` で一部を穴にしたもの。`--section=capacity` | `run()` を呼ぶ | 回収不能が、穴にした ECC ブロックの分以上増える（記録で上書きした分も増える） |
 
 ### collect_file_tree
 
@@ -353,6 +369,13 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 | TU-21-81 | `--section=xattr --path=<通常ファイル>` | `collect_file_tree()` を呼ぶ | `scanned_files` が 1 になり、Extended Attribute を持たなくても対象として出す |
 | TU-21-82 | `--section=tree --path=<サブディレクトリ>` | `collect_file_tree()` を呼ぶ | `tree` の根の名前が指定したパスになる |
 | TU-21-83 | 媒体上に無い `--path`、`kTree` と `kXattr` | `collect_file_tree()` を呼ぶ | どちらも `kNotFound` を返し、`detail` にパスを含む |
+| TU-21-126 | `capacity_range` を渡さない `FileTreeInputs`、`kCapacity` | `collect_file_tree()` を呼ぶ | `capacity` を持たない |
+| TU-21-127 | `--format=json --journal=/tmp/j` | `parse()` を呼ぶ | `journal` が `/tmp/j`、`format` が `kJson` |
+| TU-21-128 | `--journal=/tmp/j /dev/sr0` | `parse()` を呼ぶ | `kInvalidOption`（対象を取らない） |
+| TU-21-129 | `--journal=/tmp/j --section=tree` | `parse()` を呼ぶ | `kInvalidOption`（`--format` のほかと併せない） |
+| TU-21-130 | `--journal=` | `parse()` を呼ぶ | `kInvalidOption` |
+| TU-21-131 | 無いジャーナルのディレクトリを指す `journal` | `run()` を呼ぶ | デバイスを開かずに終了ステータス 1 |
+| TU-21-132 | 引数なし | `write_usage()` を呼ぶ | `--journal=<dir>` の行を含む |
 
 ## annotate_block（descriptor のフィールドの解釈）
 
@@ -361,7 +384,7 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 | # | 前提条件/入力値 | シナリオ | 期待結果 |
 |---|----------------|---------|---------|
 | TU-62-01 | AVDP のブロック | `annotate_block()` を呼ぶ | descriptor 名が AVDP で、問題が無い。Tag Identifier（位置 0、長さ 2、値 2）と Main VDS（位置 16、長さ 8、値 `length=32768 location=32`）のフィールドがある。Tag Checksum と Descriptor CRC の値は一致を示す |
-| TU-62-02 | LVID のブロック（Partition 1 つ） | `annotate_block()` を呼ぶ | Number of Files と Number of Directories のフィールドが、Implementation Use の中の位置にあり、記録した値を持つ |
+| TU-62-02 | LVID のブロック（Partition 2 つ） | `annotate_block()` を呼ぶ | Number of Files と Number of Directories のフィールドが、Implementation Use の中の位置にあり、記録した値を持つ |
 | TU-62-03 | タグの checksum が合わないブロック | `annotate_block()` を呼ぶ | descriptor 名が無く、フィールドが無く、問題として理由を持つ |
 | TU-62-04 | 全ゼロのブロック | `annotate_block()` を呼ぶ | `all_zero` が立ち、descriptor 名・フィールド・問題を持たない |
 | TU-62-05 | 本文の CRC だけが合わない AVDP のブロック | `annotate_block()` を呼ぶ | descriptor 名とフィールドを持ち、問題として CRC の不一致を持つ。Descriptor CRC のフィールドの値が不一致を示す |
@@ -375,7 +398,7 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 | TU-62-13 | 16 バイトより短く、全ゼロでないブロック | `annotate_block()` を呼ぶ | descriptor 名とフィールドが無く、問題としてタグより短いことを持つ |
 | TU-62-14 | LVID の先頭 40・74・76 バイトだけのブロック（Number of Partitions の手前で終わる・途中で終わる・直後で終わる） | `annotate_block()` を呼ぶ | Free Space Table 以降のフィールドを出さず、どのフィールドもブロックの外へ出ない |
 | TU-62-15 | Tag Location に partition 内の論理ブロック番号 0 を記録した、LBA 92 の File Set Descriptor | `annotate_block()` を呼ぶ | 問題を持たない（ファイル構造の descriptor は、記録された Tag Location で照合する） |
-| TU-62-16 | File Set Descriptor と Logical Volume Descriptor のブロック | `annotate_block()` を呼ぶ | 時刻を `2026-08-29T12:00:00Z`、long_ad を `length=2048 lbn=1 partition=1`、dstring を `"BLURAYFS TEST FILE SET"`、regid を `"*OSTA UDF Compliant"` の形で値に持つ |
+| TU-62-16 | File Set Descriptor と Logical Volume Descriptor のブロック | `annotate_block()` を呼ぶ | 時刻を `2026-08-29T12:00:00Z`、long_ad を `length=2048 lbn=1 partition=1`、dstring を `"RURIFS TEST FILE SET"`、regid を `"*OSTA UDF Compliant"` の形で値に持つ |
 | TU-62-17 | 4 つの FID を持つディレクトリの中身のブロック | `annotate_block()` を呼ぶ | offset 0・40・88・132 の 4 つの要素を返し、2 つ目の File Identifier の値が `"FILE.TXT"`。「残り」のフィールドは最後の要素にだけある |
 | TU-62-18 | FID の後ろが全ゼロのブロック | `annotate_block()` を呼ぶ | 要素を 1 つだけ返し、問題を持たない（全ゼロの部分は要素にも問題にもしない） |
 | TU-62-19 | Descriptor CRC が合わない FID | `annotate_block()` を呼ぶ | 要素を 1 つだけ返し、問題として CRC の不一致を持つ（記録長を求められないため次へ進まない） |
@@ -390,7 +413,7 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 
 ## TreeView（表示用ツリーへの変換）
 
-`MetadataTree` を `blurayfs-dump` の表示用の値 (`TreeNode`) へ写す
+`MetadataTree` を `rurifs-dump` の表示用の値 (`TreeNode`) へ写す
 `build_tree_view()` のテストである。`Reporter` 系がファイルシステムレイヤーの型に
 触れないための境界であり (F-11)、ここでの変換が唯一の接点になる。
 
@@ -441,3 +464,58 @@ blurayfs-dumpに属する対象クラスのユニットテストの観点を定�
 | TU-37-31 | ルートを持たない `MetadataTree` | `build_xattr_dump()` を呼ぶ | 空の `XattrDump` が返り、クラッシュしない |
 | TU-37-32 | 記録済み範囲の外を指すファイルと中を指すファイルを持つツリー、記録済み範囲あり / なし | `build_tree_view()` を呼ぶ | 範囲ありでは外を指すノードだけ `refers_to_unrecorded` が真になる。範囲なしではどのノードも偽になる |
 
+---
+
+## compute_capacity（BD-R の容量の消費）
+
+TU-94。ツリー・`PartitionMapper`・トラックごとの記録済み範囲を組み立てて、`CapacityStats` を検証する。
+
+| # | 前提条件/入力値 | シナリオ | 期待結果 |
+|---|----------------|---------|---------|
+| TU-94-01 | 記録済みの ECC ブロック 1 つの全部をファイルのエクステントが指す | `compute_capacity()` を呼ぶ | 回収不能 0・パディング 0 |
+| TU-94-02 | ファイルが記録済みの ECC ブロックの先頭 10 論理ブロックだけを使う | 同上 | パディングが 22 論理ブロック分のバイト数。回収不能 0 |
+| TU-94-03 | 記録済みの ECC ブロックをどのエクステントも指さない | 同上 | 回収不能が 65,536 バイト |
+| TU-94-04 | 使用中だが記録済みではない ECC ブロック（トラックの記録済みの終わりより先） | 同上 | 回収不能にも、パディングにも数えない |
+| TU-94-05 | 2 つのファイルが同じ ECC ブロックの別の論理ブロックを使う | 同上 | その ECC ブロックのパディングが、どちらも使っていない論理ブロックの分だけ |
+| TU-94-06 | 論理フォーマットを終えた直後の仮想 BD-R（Metadata File の領域と、Metadata File・Mirror の File Entry を含む） | 同上 | 回収不能が 0（Metadata File の領域を使用中に数える） |
+| TU-94-07 | Metadata Partition の File Entry の ICB が、記録済みの ECC ブロックの 1 論理ブロックだけを指す | 同上 | その ECC ブロックを回収不能に数えず、残りの 31 論理ブロック分をパディングに数える |
+| TU-94-08 | 記録済みの範囲が Partition の手前から始まる（Partition の外に ECC ブロック 2 つ、中に 3 つ） | 同上 | Partition の中の 3 つだけを回収不能に数える |
+| TU-94-09 | 穴（種別 1・2）のエクステントだけを持つファイル | 同上 | 使用中に数えず、エクステント数にも数えない |
+| TU-94-10 | エクステントを 1・3・2 個持つ 3 ファイルと、1 つ目へのハードリンク | 同上 | ファイル 3、エクステント合計 6、最大 3 |
+| TU-94-11 | 通常ファイルを持たないツリー | 同上 | ファイル 0、エクステント 0、最大 0 |
+| TU-94-12 | ファイルのエクステントの長さが論理ブロックの途中で終わる | 同上 | 長さを論理ブロックへ切り上げた範囲を使用中にする |
+| TU-94-13 | 論理位置を物理位置へ写せないエクステント | 同上 | そのエクステントを使用中に数えず、クラッシュしない |
+| TU-94-14 | 2 つのファイルのエクステントが重なる | 同上 | 重なった論理ブロックを 1 回だけ使用中に数える |
+| TU-94-15 | 記録済みの範囲が複数のトラックに分かれ、その間に未記録の範囲がある | 同上 | 未記録の範囲を数えず、記録済みの範囲ごとに求める |
+| TU-94-17 | 外部エクステントを持つディレクトリ | 同上 | そのエクステントを使用中に数え、ファイル数・エクステント数には数えない |
+| TU-94-16 | Metadata Partition の File Entry の ICB が、写せない Partition を指す | 同上 | その ICB を使用中に数えない |
+
+## report_journal（`journal_report.cpp`）
+
+TU-107。`--journal=` の出力（functional-design-dump-output.md「ジャーナルの出力（`--journal=`）」）を確かめる。一時ディレクトリに `Journal` で書いたジャーナルを読む（以前の版が書いたレコードは `.seg` に直接書く）。
+
+| # | 前提条件/入力値 | シナリオ | 期待結果 |
+|---|----------------|----------|----------|
+| TU-107-01 | 変更のログに 7 種類のレコード、ディスクのログにディスクの状態・書き込みの予告（以前の版が書いたもの）・上書き | テキストで`report_journal()` | 終了ステータス 0。ディレクトリの行、ログごとに通し番号の順の 1 行ずつで、種類ごとの欄が表のとおり。書き込まれたデータの中身を出さない |
+| TU-107-02 | mode を変えた属性の変更 | JSON で`report_journal()` | `kind`・`changed`（名前の配列）・真偽値・`recorded_blocks` を持つ |
+| TU-107-03 | 記録済みのブロックの数の無いディスクの状態 | テキストで`report_journal()` | `recorded_blocks` の欄を出さない |
+| TU-107-04 | `.rejected-<日時>` に名前を変えたジャーナル | 同上 | 終了ステータス 0 で読める |
+| TU-107-05 | 無いディレクトリ | 同上 | 終了ステータス 1 |
+| TU-107-06 | 名前が識別鍵でないディレクトリ | 同上 | 終了ステータス 1 |
+| TU-107-07 | 別の識別鍵の名前に変えたジャーナル | 同上 | 終了ステータス 1（`.seg` の先頭が合わない） |
+| TU-107-08 | 末尾に `/` を付けたパス | 同上 | 終了ステータス 0 |
+| TU-107-09 | 16 進でない 32 文字 | `journal_key_of_directory()` | 値なし |
+| TU-107-10 | `ab` を 16 回並べた名前 | `journal_key_of_directory()` | 全バイトが 0xAB の識別鍵 |
+| TU-107-11 | 予約・サイズを変えない予約・ゼロ・サイズを変えないゼロ・知らない操作の領域の操作 | テキストで`report_journal()` | `mode=`がそれぞれ`reserve`・`reserve_keep_size`・`zero`・`zero_keep_size`・`unsupported` |
+| TU-107-12 | 所有者・グループ・アクセス日時を変えた属性の変更 | 同上 | `changed=uid,gid,atime` |
+| TU-107-13 | 理由が上限の書くのをやめた印 | 同上 | `reason=limit` |
+| TU-107-14 | ECC ブロックの無いメタデータの上書きのレコード | 同上 | `ecc_blocks=0`だけで`lba`を出さない |
+| TU-107-15 | 穴あけの領域の操作 | JSON で`report_journal()` | `mode`が文字列`punch_hole` |
+| TU-107-16 | 読めない`.seg`（許可なし。root で実行するときは飛ばす） | テキストで`report_journal()` | 終了ステータス 1 |
+| TU-107-17 | 2 文字目が 16 進でない 32 文字 | `journal_key_of_directory()` | 値なし |
+| TU-107-18 | ディスクのログの`.seg`の先頭の識別鍵だけを変えた | テキストで`report_journal()` | 終了ステータス 1 |
+| TU-107-19 | 読めないディスクのログの`.seg`（許可なし。root で実行するときは飛ばす） | テキストで`report_journal()` | 終了ステータス 1 |
+| TU-107-20 | 理由が「戻さなかった」の書くのをやめた印 | テキストで`report_journal()` | `reason=not_replayed` |
+| TU-107-21 | 列に inode が 1 つある記録した印 | テキストで`report_journal()` | `recorded through=<通し番号> unrecorded=1` |
+| TU-107-22 | Physical Partition の 3 ブロックと Metadata Partition の 2 ブロックの、空きに戻す候補 | テキストで`report_journal()` | `candidates physical_blocks=3 metadata_blocks=2` |
+| TU-107-23 | 同じ候補が残るディスクの状態 | テキストで`report_journal()` | `state`の行に`physical_blocks=3 metadata_blocks=2`がある |

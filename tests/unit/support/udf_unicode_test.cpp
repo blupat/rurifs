@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace blurayfs::image {
+namespace rurifs::image {
 namespace {
 
 std::vector<std::byte> bytes_of(std::initializer_list<int> values) {
@@ -71,4 +71,4 @@ TEST(ImageUdfUnicodeTest, EncodesEmptyDstringWithZeroLength) {
 }
 
 }  // namespace
-}  // namespace blurayfs::image
+}  // namespace rurifs::image

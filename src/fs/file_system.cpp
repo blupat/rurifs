@@ -1,17 +1,27 @@
-#include "blurayfs/fs/file_system.hpp"
+#include "rurifs/fs/file_system.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
-namespace blurayfs {
+#include "rurifs/fs/extent_edit.hpp"
+
+namespace rurifs {
 namespace {
+
+FileTime now_file_time() {
+  return std::chrono::floor<std::chrono::microseconds>(std::chrono::system_clock::now());
+}
 
 std::uint64_t readable_length(const Node& node, const EmbeddedData* embedded) noexcept {
   if (embedded == nullptr) {
@@ -20,31 +30,71 @@ std::uint64_t readable_length(const Node& node, const EmbeddedData* embedded) no
   return std::min<std::uint64_t>(node.attr().size, embedded->size());
 }
 
-Result<std::uint64_t> seek_without_extents(const Node& node, std::uint64_t offset,
-                                           std::uint64_t size, bool want_hole) {
-  if (std::get_if<EmbeddedData>(&node.content()) == nullptr) {
-    return Error{.code = ErrorCode::kNoDataAtOffset,
-                 .sense = std::nullopt,
-                 .lba = std::nullopt,
-                 .detail = "seek on a symbolic link"};
+const Node* newest_node(const Snapshot& snapshot, Ino ino, const Node* node) {
+  const Node* newest = snapshot.node(ino);
+  return newest == nullptr ? node : newest;
+}
+
+struct Region {
+  bool is_data = false;
+  std::uint64_t end = std::numeric_limits<std::uint64_t>::max();
+};
+
+Region disk_region(const Node& node, std::uint64_t position) {
+  const std::uint64_t size = node.attr().size;
+  if (position >= size) {
+    return Region{};
   }
-  if (want_hole) {
-    return size;
+  const auto* extents = std::get_if<std::vector<FileExtent>>(&node.content());
+  if (extents == nullptr) {
+    return Region{.is_data = true, .end = size};
   }
-  return offset;
+  const auto extent = std::ranges::partition_point(*extents, [position](const FileExtent& each) {
+    return each.file_offset + each.length <= position;
+  });
+  if (extent != extents->end()) {
+    return Region{.is_data = !is_hole(extent->kind), .end = extent->file_offset + extent->length};
+  }
+  if (position < node.covered_length()) {
+    return Region{.is_data = false, .end = node.covered_length()};
+  }
+  return Region{.is_data = true, .end = size};
+}
+
+bool has_child(const Node& node, Ino ino) {
+  return std::ranges::any_of(node.children(),
+                             [ino](const DirEntry& entry) { return entry.ino == ino; });
+}
+
+const Node* parent_of(const Snapshot& snap, const Node& directory) {
+  const Ino ino = directory.attr().ino;
+  if (ino == kRootIno) {
+    return &directory;
+  }
+  const std::shared_ptr<const MetadataTree> version = snap.version();
+  for (const std::shared_ptr<const MetadataTree::NodeMap>& bucket : version->buckets()) {
+    for (const std::shared_ptr<const Node>& node : std::views::values(*bucket)) {
+      if (has_child(*node, ino)) {
+        return node.get();
+      }
+    }
+  }
+  return nullptr;
 }
 
 }  // namespace
 
 FileSystem::FileSystem(const SnapshotSource& tree, BlockCache& cache, ReadOrder& order,
-                       PartitionMapper& mapper, AttrPolicy policy,
-                       std::uint64_t drive_free_blocks) noexcept
+                       PartitionMapper& mapper, DirtyLayer& dirty, AttrPolicy policy,
+                       std::uint64_t drive_free_blocks, std::uint32_t max_extents) noexcept
     : tree_(tree),
       cache_(cache),
       order_(order),
       mapper_(mapper),
       policy_(policy),
-      drive_free_blocks_(drive_free_blocks) {}
+      drive_free_blocks_(drive_free_blocks),
+      max_extents_(max_extents),
+      dirty_(dirty) {}
 
 Snapshot FileSystem::acquire_snapshot() const { return tree_.acquire(); }
 
@@ -53,57 +103,120 @@ InodeAttr FileSystem::apply_policy(const InodeAttr& attr) const noexcept {
 }
 
 Result<std::vector<FileSystem::Segment>> FileSystem::split(const Node& node, std::uint64_t offset,
-                                                           std::uint64_t size) const {
+                                                           std::uint64_t size,
+                                                           const DirtyLayer::View& view) const {
   std::vector<Segment> segments;
 
-  const auto* embedded = std::get_if<EmbeddedData>(&node.content());
-  const std::uint64_t limit = readable_length(node, embedded);
+  const std::uint64_t limit =
+      std::max(readable_length(node, std::get_if<EmbeddedData>(&node.content())), view.end);
 
-  // ファイル末尾でクリップする (F-26: 末尾を越える読み出しは 0 バイト)。
+  // 論理的なサイズでクリップする (F-26: 末尾を越える読み出しは 0 バイト)。
   // `offset + size` を先に計算すると、大きな size で桁があふれる。
   if (offset >= limit) {
     return segments;
   }
   const std::uint64_t end = offset + std::min<std::uint64_t>(size, limit - offset);
-  if (offset >= end) {
-    return segments;
-  }
 
-  // Allocation Descriptor を解決できなかった範囲への要求は失敗とする (F-02)。
-  if (offset >= node.covered_length()) {
+  std::uint64_t cursor = offset;
+  bool is_complete = true;
+  for (const DirtyLayer::Piece& piece : view.pieces) {
+    if (piece.offset > cursor) {
+      const Result<bool> done = split_disk(node, cursor, piece.offset, segments);
+      const bool* reached = done.value_or_null();
+      if (reached == nullptr) {
+        return *done.error_if_failed();
+      }
+      is_complete = *reached;
+    }
+    if (!is_complete) {
+      break;
+    }
+    segments.push_back(Segment{.file_offset = piece.offset,
+                               .length = piece.bytes.size(),
+                               .source = SegmentSource::kDirty,
+                               .location = {},
+                               .block_offset = 0,
+                               .bytes = piece.bytes});
+    cursor = piece.offset + piece.bytes.size();
+  }
+  if (is_complete && cursor < end) {
+    const Result<bool> done = split_disk(node, cursor, end, segments);
+    const bool* reached = done.value_or_null();
+    if (reached == nullptr) {
+      return *done.error_if_failed();
+    }
+    is_complete = *reached;
+  }
+  // Allocation Descriptor を解決できなかった範囲から始まる要求は失敗とする (F-02)。
+  if (!is_complete && segments.empty()) {
     return Error{.code = ErrorCode::kCorruptExtentList,
                  .sense = std::nullopt,
                  .lba = std::nullopt,
                  .detail = "read beyond the range covered by allocation descriptors"};
   }
+  return segments;
+}
 
-  if (embedded != nullptr) {
-    const std::span<const std::byte> whole{*embedded};
-    segments.push_back(Segment{.file_offset = offset,
-                               .length = end - offset,
-                               .source = SegmentSource::kEmbedded,
+Result<bool> FileSystem::split_disk(const Node& node, std::uint64_t begin, std::uint64_t end,
+                                    std::vector<Segment>& segments) const {
+  const auto* embedded = std::get_if<EmbeddedData>(&node.content());
+  const std::uint64_t node_limit = readable_length(node, embedded);
+  const std::uint64_t disk_end = std::min(end, node_limit);
+
+  if (begin < disk_end) {
+    // Allocation Descriptor を解決できた範囲より先は区間にしない (F-02)。
+    const std::uint64_t covered_end = std::min(disk_end, node.covered_length());
+    if (begin >= covered_end) {
+      return false;
+    }
+    if (embedded != nullptr) {
+      const std::span<const std::byte> whole{*embedded};
+      segments.push_back(Segment{.file_offset = begin,
+                                 .length = covered_end - begin,
+                                 .source = SegmentSource::kEmbedded,
+                                 .location = {},
+                                 .block_offset = 0,
+                                 .bytes = whole.subspan(begin, covered_end - begin)});
+    }
+    // シンボリックリンクは read(2) の対象ではない。エクステントの列が無ければ区間を積まない。
+    const auto* extents = std::get_if<std::vector<FileExtent>>(&node.content());
+    if (extents != nullptr) {
+      const Result<void> done = split_extents(*extents, begin, covered_end, segments);
+      const Error* failure = done.error_if_failed();
+      if (failure != nullptr) {
+        return *failure;
+      }
+    }
+    if (covered_end < disk_end) {
+      return false;
+    }
+  }
+
+  // ノードの末尾と dirty 範囲の末尾の間（末尾を越えて書いたときの穴）はゼロで読める。
+  const std::uint64_t zero_begin = std::max(begin, node_limit);
+  if (zero_begin < end) {
+    segments.push_back(Segment{.file_offset = zero_begin,
+                               .length = end - zero_begin,
+                               .source = SegmentSource::kZeroFill,
                                .location = {},
                                .block_offset = 0,
-                               .embedded = whole.subspan(offset, end - offset)});
-    return segments;
+                               .bytes = {}});
   }
+  return true;
+}
 
-  const auto* extents = std::get_if<std::vector<FileExtent>>(&node.content());
-  if (extents == nullptr) {
-    // シンボリックリンクは read(2) の対象ではない。
-    return segments;
-  }
-
-  std::uint64_t expected = offset;
-  for (const FileExtent& extent : *extents) {
-    const std::uint64_t begin = std::max(offset, extent.file_offset);
+Result<void> FileSystem::split_extents(std::span<const FileExtent> extents, std::uint64_t begin,
+                                       std::uint64_t end, std::vector<Segment>& segments) {
+  std::uint64_t expected = begin;
+  for (const FileExtent& extent : extents) {
+    const std::uint64_t from = std::max(begin, extent.file_offset);
     const std::uint64_t stop = std::min(end, extent.file_offset + extent.length);
-    if (begin >= stop) {
+    if (from >= stop) {
       continue;
     }
     // 区間の連続性を確かめる。隙間が生じるのはエクステント列が壊れている場合であり、
     // ディスク由来のデータの検査であるため事前条件ではない。
-    if (begin != expected) {
+    if (from != expected) {
       return Error{.code = ErrorCode::kCorruptExtentList,
                    .sense = std::nullopt,
                    .lba = std::nullopt,
@@ -113,18 +226,18 @@ Result<std::vector<FileSystem::Segment>> FileSystem::split(const Node& node, std
 
     // ゼロ埋めの判定は ExtentKind だけで決まる。記録状態は参照しない (F-02)。
     const bool recorded = (extent.kind == ExtentKind::kRecorded);
-    const std::uint64_t delta = begin - extent.file_offset;
+    const std::uint64_t delta = from - extent.file_offset;
     LogicalBlockAddress location = extent.location;
     location.logical_block_number += static_cast<std::uint32_t>(delta / kLogicalBlockSize);
     segments.push_back(
-        Segment{.file_offset = begin,
-                .length = stop - begin,
+        Segment{.file_offset = from,
+                .length = stop - from,
                 .source = recorded ? SegmentSource::kPhysical : SegmentSource::kZeroFill,
                 .location = location,
                 .block_offset = static_cast<std::uint32_t>(delta % kLogicalBlockSize),
-                .embedded = {}});
+                .bytes = {}});
   }
-  return segments;
+  return {};
 }
 
 Result<Lba> FileSystem::resolve_lba(const Segment& segment, std::uint64_t advance) const {
@@ -178,8 +291,8 @@ Result<void> FileSystem::fill_segment(const Segment& segment, std::span<std::byt
     filled += target.size();
     return {};
   }
-  if (segment.source == SegmentSource::kEmbedded) {
-    std::ranges::copy(segment.embedded, target.begin());
+  if (segment.source == SegmentSource::kEmbedded || segment.source == SegmentSource::kDirty) {
+    std::ranges::copy(segment.bytes, target.begin());
     filled += target.size();
     return {};
   }
@@ -188,15 +301,17 @@ Result<void> FileSystem::fill_segment(const Segment& segment, std::span<std::byt
 
 ReadOrder::Turn FileSystem::begin_read() { return order_.begin(); }
 
-Result<std::size_t> FileSystem::read_file(const Snapshot& snap, Ino ino, std::uint64_t offset,
-                                          std::span<std::byte> out) {
+Result<std::size_t> FileSystem::read_file(Ino ino, std::uint64_t offset, std::span<std::byte> out) {
   ReadOrder::Turn turn = order_.begin();
-  return read_file(snap, ino, offset, out, turn);
+  return read_file(ino, offset, out, turn);
 }
 
-Result<std::size_t> FileSystem::read_file(const Snapshot& snap, Ino ino, std::uint64_t offset,
-                                          std::span<std::byte> out, ReadOrder::Turn& turn) {
-  const Node* node = snap.node(ino);
+Result<std::size_t> FileSystem::read_file(Ino ino, std::uint64_t offset, std::span<std::byte> out,
+                                          ReadOrder::Turn& turn) {
+  // dirty 層は、ここで写し取ってからデータロックを放す。ディスクの区間を読む（Turn を待つ）ときは
+  // ロックを持たない (F-20)。スナップショットは同じロックの中で、Turn を取った後に取る。
+  const DirtyLayer::View view = dirty_.collect(ino, offset, out.size(), tree_);
+  const Node* node = view.snapshot.node(ino);
   if (node == nullptr) {
     return Error{.code = ErrorCode::kNotFound,
                  .sense = std::nullopt,
@@ -210,7 +325,7 @@ Result<std::size_t> FileSystem::read_file(const Snapshot& snap, Ino ino, std::ui
                  .detail = "read on a directory"};
   }
 
-  const Result<std::vector<Segment>> plan = split(*node, offset, out.size());
+  const Result<std::vector<Segment>> plan = split(*node, offset, out.size(), view);
   const std::vector<Segment>* segments = plan.value_or_null();
   if (segments == nullptr) {
     return *plan.error_if_failed();
@@ -233,16 +348,16 @@ Result<std::size_t> FileSystem::read_file(const Snapshot& snap, Ino ino, std::ui
   return filled;
 }
 
-void FileSystem::read_ahead(const Snapshot& snap, Ino ino, ReadAheadRange range,
-                            ReadOrder::Turn& turn) {
+void FileSystem::read_ahead(Ino ino, ReadAheadRange range, ReadOrder::Turn& turn) {
   if (range.length == 0) {
     return;
   }
-  const Node* node = snap.node(ino);
+  const DirtyLayer::View view = dirty_.collect(ino, range.offset, range.length, tree_);
+  const Node* node = view.snapshot.node(ino);
   if (node == nullptr) {
     return;
   }
-  const Result<std::vector<Segment>> plan = split(*node, range.offset, range.length);
+  const Result<std::vector<Segment>> plan = split(*node, range.offset, range.length, view);
   const std::vector<Segment>* segments = plan.value_or_null();
   if (segments == nullptr || segments->empty()) {
     return;
@@ -284,7 +399,30 @@ Result<InodeAttr> FileSystem::getattr(const Snapshot& snap, Ino ino) const {
                  .lba = std::nullopt,
                  .detail = "no such inode"};
   }
-  return apply_policy(node->attr());
+  InodeAttr attr = node->attr();
+  const DirtyLayer::Ranges dirty = dirty_.ranges_of(ino, tree_);
+  const Node* newest = newest_node(dirty.snapshot, ino, node);
+  constexpr std::uint64_t kSectorBytes = 512;
+  const auto* target = std::get_if<SymlinkTarget>(&newest->content());
+  attr.size =
+      target == nullptr ? std::max(newest->attr().size, dirty.end) : std::uint64_t{target->size()};
+  attr.blocks = newest->attr().blocks +
+                ((unplaced_in(*newest, dirty.ranges) + kSectorBytes - 1) / kSectorBytes);
+  apply_modified(ino, attr);
+  return apply_policy(attr);
+}
+
+void FileSystem::apply_modified(Ino ino, InodeAttr& attr) const {
+  const std::optional<FileTime> modified = dirty_.modified_of(ino);
+  if (!modified.has_value()) {
+    return;
+  }
+  attr.times.access = *modified;
+  attr.times.modify = *modified;
+  attr.times.attribute = *modified;
+  attr.times.access_invalid = false;
+  attr.times.modify_invalid = false;
+  attr.times.attribute_invalid = false;
 }
 
 Result<InodeAttr> FileSystem::lookup(const Snapshot& snap, Ino parent,
@@ -296,11 +434,24 @@ Result<InodeAttr> FileSystem::lookup(const Snapshot& snap, Ino parent,
                  .lba = std::nullopt,
                  .detail = "no such inode"};
   }
+  if (name == ".") {
+    return getattr(snap, parent);
+  }
   if (node->attr().kind != FileKind::kDirectory) {
     return Error{.code = ErrorCode::kNotDirectory,
                  .sense = std::nullopt,
                  .lba = std::nullopt,
                  .detail = "lookup on a non-directory"};
+  }
+  if (name == "..") {
+    const Node* above = parent_of(snap, *node);
+    if (above == nullptr) {
+      return Error{.code = ErrorCode::kNotFound,
+                   .sense = std::nullopt,
+                   .lba = std::nullopt,
+                   .detail = "no parent directory"};
+    }
+    return getattr(snap, above->attr().ino);
   }
 
   // `Node::children()` は名前昇順に整列済みである。
@@ -385,9 +536,77 @@ FsStat FileSystem::statfs() const noexcept {
   if (has_unknown_free_space(mapper_.entries())) {
     stat.free_blocks += drive_free_blocks_;
   }
+  if (space_ != nullptr) {
+    stat.free_blocks = space_->free_blocks();
+  }
   stat.free_blocks = std::min(stat.free_blocks, stat.total_blocks);
   stat.total_files = snap.node_count();
   return stat;
+}
+
+void FileSystem::set_space(SpaceAccount* space) noexcept { space_ = space; }
+
+// 判定してから載せるまで使える空きのロックを放さず、同時の書き込みが同じ空きを当てにしないようにする。
+Result<DirtyLayer::WriteEffect> FileSystem::put_data(Ino ino, std::uint64_t offset,
+                                                     std::span<const std::byte> data) {
+  if (space_ == nullptr) {
+    dirty_.mark_modified(ino, now_file_time());
+    return dirty_.write(ino, offset, data);
+  }
+  const SpaceAccount::Change change = space_->begin_change();
+  if (!space_->admits_write(change, ino, offset, data.size())) {
+    return Error{.code = ErrorCode::kNoSpace,
+                 .sense = std::nullopt,
+                 .lba = std::nullopt,
+                 .detail = "no space for the written data"};
+  }
+  dirty_.mark_modified(ino, now_file_time());
+  const DirtyLayer::WriteEffect effect = dirty_.write(ino, offset, data);
+  space_->touch(change, ino);
+  return effect;
+}
+
+Result<FileSystem::WriteOutcome> FileSystem::write_file(Ino ino, std::uint64_t offset,
+                                                        std::span<const std::byte> data) {
+  const Snapshot snap = tree_.acquire();
+  const Node* node = snap.node(ino);
+  if (node == nullptr) {
+    return Error{.code = ErrorCode::kNotFound,
+                 .sense = std::nullopt,
+                 .lba = std::nullopt,
+                 .detail = "no such inode"};
+  }
+  if (node->attr().kind == FileKind::kDirectory) {
+    return Error{.code = ErrorCode::kIsDirectory,
+                 .sense = std::nullopt,
+                 .lba = std::nullopt,
+                 .detail = "write on a directory"};
+  }
+  if (node->attr().kind != FileKind::kRegular) {
+    return Error{.code = ErrorCode::kInvalidOption,
+                 .sense = std::nullopt,
+                 .lba = std::nullopt,
+                 .detail = "write on a file that is not a regular file"};
+  }
+  if (data.size() > std::numeric_limits<std::uint64_t>::max() - offset) {
+    return Error{.code = ErrorCode::kInvalidOption,
+                 .sense = std::nullopt,
+                 .lba = std::nullopt,
+                 .detail = "write beyond the largest file offset"};
+  }
+  const auto* extents = std::get_if<std::vector<FileExtent>>(&node->content());
+  if (extents != nullptr && extents->size() >= max_extents_) {
+    return Error{.code = ErrorCode::kNoSpace,
+                 .sense = std::nullopt,
+                 .lba = std::nullopt,
+                 .detail = "the file has reached the extent limit"};
+  }
+  const Result<DirtyLayer::WriteEffect> put = put_data(ino, offset, data);
+  const DirtyLayer::WriteEffect* effect = put.value_or_null();
+  if (effect == nullptr) {
+    return *put.error_if_failed();
+  }
+  return WriteOutcome{.written = data.size(), .effect = *effect};
 }
 
 Result<std::uint64_t> FileSystem::lseek(const Snapshot& snap, Ino ino, std::uint64_t offset,
@@ -400,49 +619,38 @@ Result<std::uint64_t> FileSystem::lseek(const Snapshot& snap, Ino ino, std::uint
                  .detail = "no such inode"};
   }
 
-  const std::uint64_t size = node->attr().size;
-  if (offset >= size) {
+  if (node->attr().kind == FileKind::kSymlink) {
     return Error{.code = ErrorCode::kNoDataAtOffset,
                  .sense = std::nullopt,
                  .lba = std::nullopt,
-                 .detail = "seek beyond the end of the file"};
+                 .detail = "seek on a symbolic link"};
   }
   const bool want_hole = (target == SeekTarget::kHole);
 
-  const auto* extents = std::get_if<std::vector<FileExtent>>(&node->content());
-  if (extents == nullptr) {
-    return seek_without_extents(*node, offset, size, want_hole);
-  }
-
-  for (const FileExtent& extent : *extents) {
-    if (extent.file_offset + extent.length <= offset) {
-      continue;
-    }
-    if (is_hole(extent.kind) == want_hole) {
-      // 既に目的の領域にいるなら offset 自身を返す。
-      return std::max(offset, extent.file_offset);
-    }
-  }
-
-  // 解決できなかった範囲 [covered_length, size) は安全側に倒して「データ」として
-  // 報告する。穴と報告すると cp --sparse がデータの欠落を検知できなくなる。
-  if (node->covered_length() < size) {
-    if (want_hole) {
+  std::uint64_t position = offset;
+  while (true) {
+    const DirtyLayer::Next dirty = dirty_.next_range(ino, position, tree_);
+    const Node* newest = newest_node(dirty.snapshot, ino, node);
+    const std::uint64_t size = std::max(newest->attr().size, dirty.end);
+    if (position >= size) {
+      if (want_hole && position > offset) {
+        return std::max(offset, size);
+      }
       return Error{.code = ErrorCode::kNoDataAtOffset,
                    .sense = std::nullopt,
                    .lba = std::nullopt,
-                   .detail = "no hole at or after the given offset"};
+                   .detail = "nothing to seek to at or after the given offset"};
     }
-    return std::max(offset, node->covered_length());
+    Region region{.is_data = true, .end = dirty.stop};
+    if (dirty.begin > position) {
+      region = disk_region(*newest, position);
+      region.end = std::min(region.end, dirty.begin);
+    }
+    if (region.is_data != want_hole) {
+      return position;
+    }
+    position = region.end;
   }
-  // ファイル末尾は常に穴である。
-  if (want_hole) {
-    return size;
-  }
-  return Error{.code = ErrorCode::kNoDataAtOffset,
-               .sense = std::nullopt,
-               .lba = std::nullopt,
-               .detail = "no data at or after the given offset"};
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

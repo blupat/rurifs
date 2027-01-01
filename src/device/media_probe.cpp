@@ -1,12 +1,12 @@
-#include "blurayfs/device/media_probe.hpp"
+#include "rurifs/device/media_probe.hpp"
 
 #include <source_location>
 #include <string>
 #include <string_view>
 
-#include "blurayfs/common/error.hpp"
+#include "rurifs/common/error.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 void warn_and_continue(Logger& logger, std::string_view command, const Error& error) {
@@ -30,21 +30,33 @@ bool pseudo_overwrite_current(DeviceSession& session, Logger& logger) {
   return *value;
 }
 
-}  // namespace
-
-Result<MediaInfo> identify_media(DeviceSession& session, Logger& logger) {
-  MediaInfo media;
-
+void fill_profile(DeviceSession& session, Logger& logger, MediaInfo& media) {
   Result<Configuration> configuration = session.get_configuration();
   const Configuration* configuration_value = configuration.value_or_null();
   if (configuration_value == nullptr) {
     warn_and_continue(logger, "GET CONFIGURATION", *configuration.error_if_failed());
-  } else {
-    media.type = media_type_of(configuration_value->current_profile);
-    if (configuration_value->current_profile == kProfileBdRSequential) {
-      media.sequential_without_pow = !pseudo_overwrite_current(session, logger);
-    }
+    return;
   }
+  media.type = media_type_of(configuration_value->current_profile);
+  if (configuration_value->current_profile == kProfileBdRSequential) {
+    const bool is_current = pseudo_overwrite_current(session, logger);
+    media.sequential_without_pow = !is_current;
+    media.has_pseudo_overwrite = is_current;
+  }
+}
+
+}  // namespace
+
+MediaInfo identify_profile(DeviceIoLock& lock, Logger& logger) {
+  DeviceSession session = lock.begin_session("media-profile");
+  MediaInfo media;
+  fill_profile(session, logger, media);
+  return media;
+}
+
+Result<MediaInfo> identify_media(DeviceSession& session, Logger& logger) {
+  MediaInfo media;
+  fill_profile(session, logger, media);
 
   Result<DiscInformation> disc = session.read_disc_information();
   const DiscInformation* disc_value = disc.value_or_null();
@@ -93,4 +105,31 @@ Result<std::uint64_t> count_free_blocks(DeviceSession& session) {
   return free_blocks;
 }
 
-}  // namespace blurayfs
+WriteFeatures identify_write_features(DeviceSession& session, Logger& logger) {
+  WriteFeatures features;
+  Result<bool> can_write = session.get_feature_current(kFeatureBdWrite);
+  const bool* write_value = can_write.value_or_null();
+  if (write_value == nullptr) {
+    warn_and_continue(logger, "GET CONFIGURATION (BD Write)", *can_write.error_if_failed());
+  } else {
+    features.can_write = *write_value;
+  }
+  Result<bool> can_stream = session.can_stream_write();
+  const bool* stream_value = can_stream.value_or_null();
+  if (stream_value == nullptr) {
+    warn_and_continue(logger, "GET CONFIGURATION (Real Time Streaming)",
+                      *can_stream.error_if_failed());
+  } else {
+    features.can_stream = *stream_value;
+  }
+  Result<bool> can_vnr = session.can_vnr_write();
+  const bool* vnr_value = can_vnr.value_or_null();
+  if (vnr_value == nullptr) {
+    warn_and_continue(logger, "GET CONFIGURATION (BD Write SVNR)", *can_vnr.error_if_failed());
+  } else {
+    features.can_vnr = *vnr_value;
+  }
+  return features;
+}
+
+}  // namespace rurifs

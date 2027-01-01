@@ -1,4 +1,4 @@
-#include "blurayfs/device/optical_device.hpp"
+#include "rurifs/device/optical_device.hpp"
 
 #include <gtest/gtest.h>
 
@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <span>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 // TU-23-01
@@ -45,4 +45,4 @@ TEST(DataBufferTest, CarriesDirectionAndRegion) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

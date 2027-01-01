@@ -1,9 +1,9 @@
-#include "blurayfs/udf/byte_reader.hpp"
+#include "rurifs/udf/byte_reader.hpp"
 
 #include <optional>
 #include <string>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr unsigned int kBitsPerByte = 8;
@@ -97,4 +97,4 @@ std::size_t ByteReader::position() const noexcept { return position_; }
 
 std::size_t ByteReader::size() const noexcept { return data_.size(); }
 
-}  // namespace blurayfs
+}  // namespace rurifs

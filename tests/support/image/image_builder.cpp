@@ -12,7 +12,7 @@
 #include "support/image/udf_crc.hpp"
 #include "support/image/udf_unicode.hpp"
 
-namespace blurayfs::image {
+namespace rurifs::image {
 namespace {
 
 // File Type。
@@ -108,13 +108,15 @@ struct TreeSpace {
 
 // File Set Descriptor を空間のブロック 0 に、ルートの File Entry を指す形で置く。
 void place_file_set_descriptor(const BlockWriter& place_block, const TreeSpace& space,
-                               std::string_view logical_volume_identifier) {
+                               std::string_view logical_volume_identifier,
+                               std::optional<std::uint8_t> domain_flags) {
   place_block(space.lba_of(kFileSetBlock),
               build_file_set_descriptor({.tag_location = space.recorded(kFileSetBlock),
                                          .root_icb_block = space.recorded(kRootIcbBlock),
                                          .root_icb_partition = space.partition,
                                          .logical_volume_identifier = logical_volume_identifier,
-                                         .file_set_identifier = kFileSetIdentifier}));
+                                         .file_set_identifier = kFileSetIdentifier,
+                                         .domain_flags = domain_flags}));
 }
 
 // ディレクトリの File Entry と中身 (FID 列) を置く。中身の位置は short_ad で書く。
@@ -151,8 +153,11 @@ struct FixedTreeSpec {
   // `FILE.TXT` の Extended Attributes フィールドに置く属性の列。
   // 無ければ Extended Attributes フィールドを持たない。
   const std::vector<std::byte>* regular_file_attributes = nullptr;
+  std::string_view regular_file_content = kRegularFileContent;
   // `with_character_device()` の major / minor。
   std::optional<std::pair<std::uint32_t, std::uint32_t>> character_device;
+  // File Set Descriptor の Domain Flags。無ければ Domain Identifier を書かない。
+  std::optional<std::uint8_t> file_set_domain_flags{};
 };
 
 // `FILE.TXT` の Extended Attributes フィールド。
@@ -171,7 +176,8 @@ struct FixedTreeSpec {
 // 指定したときはキャラクタデバイス `CHARDEV` が加わる。
 void place_fixed_tree(const BlockWriter& place_block, const TreeSpace& space,
                       const FixedTreeSpec& spec) {
-  place_file_set_descriptor(place_block, space, spec.logical_volume_identifier);
+  place_file_set_descriptor(place_block, space, spec.logical_volume_identifier,
+                            spec.file_set_domain_flags);
 
   std::vector<std::byte> root_content =
       make_fid(space, kRootContentBlock, kCharacteristicParent, kRootIcbBlock, {});
@@ -188,7 +194,7 @@ void place_fixed_tree(const BlockWriter& place_block, const TreeSpace& space,
   place_directory(place_block, space, kRootIcbBlock, kRootContentBlock, root_content,
                   spec.directory_permissions);
 
-  const std::vector<std::byte> file_content = to_bytes(kRegularFileContent);
+  const std::vector<std::byte> file_content = to_bytes(spec.regular_file_content);
   const std::vector<std::byte> regular_attributes =
       spec.regular_file_attributes == nullptr
           ? std::vector<std::byte>{}
@@ -331,7 +337,7 @@ void build_large_tree_directory(const BlockWriter& place_block, LargeTreeWalk& w
 void place_large_tree(const BlockWriter& place_block, const TreeSpace& space,
                       std::string_view logical_volume_identifier, std::uint32_t data_lba,
                       const LargeTreeWalk& settings, std::uint32_t depth) {
-  place_file_set_descriptor(place_block, space, logical_volume_identifier);
+  place_file_set_descriptor(place_block, space, logical_volume_identifier, std::nullopt);
   LargeTreeWalk walk = settings;
   walk.next_block = kRootIcbBlock + 1;
   walk.next_data_lba = data_lba;
@@ -340,7 +346,7 @@ void place_large_tree(const BlockWriter& place_block, const TreeSpace& space,
   build_large_tree_directory(place_block, walk, kRootIcbBlock, kRootIcbBlock, depth - 1);
 }
 
-// Metadata File または Metadata Mirror File の File Entry を `icb_lba` に置く。
+// Metadata File または Metadata Mirror File の Extended File Entry を `icb_lba` に置く。
 //
 // short_ad 1 件で、`extent_lba` から `blocks` ブロックの実体を指す (partition 0 の中の番号)。
 void place_metadata_file_entry(const BlockWriter& place_block, std::uint32_t icb_lba,
@@ -349,12 +355,12 @@ void place_metadata_file_entry(const BlockWriter& place_block, std::uint32_t icb
   // Metadata File の File Type。規格が Metadata File に定める値ではないが、partition の
   // 解決に使わない欄であるため、既存のイメージと同じ値を書く。
   constexpr std::uint8_t kFileTypeByteSequence = 5;
-  place_block(icb_lba, build_file_entry({.tag_location = partition_block_of(icb_lba),
-                                         .file_type = kFileTypeByteSequence,
-                                         .icb_flags = kAdTypeShort,
-                                         .information_length = length,
-                                         .allocation_descriptors = encode_short_ad(
-                                             length, 0, partition_block_of(extent_lba))}));
+  place_block(icb_lba, build_extended_file_entry({.tag_location = partition_block_of(icb_lba),
+                                                  .file_type = kFileTypeByteSequence,
+                                                  .icb_flags = kAdTypeShort,
+                                                  .information_length = length,
+                                                  .allocation_descriptors = encode_short_ad(
+                                                      length, 0, partition_block_of(extent_lba))}));
 }
 
 // --- Descriptor Tag ----------------------------------------------------------------
@@ -381,7 +387,6 @@ constexpr std::size_t kFixedDescriptorSize = 512;
 constexpr std::size_t kAvdpSize = 512;
 constexpr std::size_t kLvdBaseSize = 440;
 constexpr std::size_t kUsdSize = 32;
-constexpr std::size_t kLvidSize = 134;
 
 // --- 構成要素の大きさ ---------------------------------------------------------
 
@@ -399,6 +404,9 @@ constexpr std::size_t kMetadataAllocationUnitSizeOffset = 52;
 constexpr std::size_t kMetadataAlignmentUnitSizeOffset = 56;
 constexpr std::size_t kMetadataFlagsOffset = 58;
 constexpr std::uint8_t kMetadataDuplicateFlagBit = 0x01;
+
+// Space Bitmap Descriptor のビット列より前の大きさ (タグ・Number of Bits・Number of Bytes)。
+constexpr std::size_t kSpaceBitmapHeaderBytes = 24;
 
 // Metadata Bitmap File Location が「省略」を表す値。
 constexpr std::uint32_t kUnspecifiedMetadataBitmapLocation = 0xFFFFFFFFU;
@@ -579,16 +587,16 @@ std::vector<std::byte> make_pvd(std::string_view volume_identifier) {
   writer.le16(62, 3);  // Maximum Interchange Level
   writer.le32(64, 1);  // Character Set List
   writer.le32(68, 1);  // Maximum Character Set List
-  write_dstring(writer, 72, "BLURAYFS VOLUME SET", 128);
+  write_dstring(writer, 72, "RURIFS VOLUME SET", 128);
   write_charspec(writer, 200);  // Descriptor Character Set
   write_charspec(writer, 264);  // Explanatory Character Set
   write_extent_ad(writer, 328, 0, 0);
   write_extent_ad(writer, 336, 0, 0);
-  write_entity_id(writer, 344, "*blurayfs test");  // Application Identifier
+  write_entity_id(writer, 344, "*rurifs test");  // Application Identifier
   write_timestamp(writer, 376);
-  write_entity_id(writer, 388, "*blurayfs test");  // Implementation Identifier
-  writer.le32(484, 0);                             // Predecessor VDS Location
-  writer.le16(488, 1);                             // Flags (Volume Set Identification)
+  write_entity_id(writer, 388, "*rurifs test");  // Implementation Identifier
+  writer.le32(484, 0);                           // Predecessor VDS Location
+  writer.le16(488, 1);                           // Flags (Volume Set Identification)
   return writer.take();
 }
 
@@ -597,28 +605,40 @@ std::vector<std::byte> make_iuvd() {
   writer.le32(16, 2);
   write_entity_id(writer, 20, "*UDF LV Info");
   write_charspec(writer, 52);  // LVI Charset
-  write_dstring(writer, 116, "BLURAYFS LOGICAL VOLUME", 128);
+  write_dstring(writer, 116, "RURIFS LOGICAL VOLUME", 128);
   write_dstring(writer, 244, "", 36);  // LV Info1
   write_dstring(writer, 280, "", 36);  // LV Info2
   write_dstring(writer, 316, "", 36);  // LV Info3
-  write_entity_id(writer, 352, "*blurayfs test");
+  write_entity_id(writer, 352, "*rurifs test");
   return writer.take();
 }
 
 constexpr std::uint32_t kAccessTypeReadOnly = 1;
 constexpr std::uint32_t kAccessTypeOverwritable = 4;
 
+// Partition Header Descriptor の Unallocated Space Table・Bitmap の short_ad の長さ (バイト)。0
+// は記録しない。
+struct PartitionHeaderLengths {
+  std::uint32_t table_bytes = 0;
+  std::uint32_t bitmap_bytes = 0;
+  std::uint32_t bitmap_position = 0;
+};
+
 std::vector<std::byte> make_pd(std::uint16_t partition_number, std::uint32_t access_type,
-                               std::uint32_t start_lba, std::uint64_t blocks) {
+                               std::uint32_t start_lba, std::uint64_t blocks,
+                               PartitionHeaderLengths header = {}) {
   Writer writer(kFixedDescriptorSize);
   writer.le32(16, 3);
   writer.le16(20, 1);  // Partition Flags (領域が割り当て済み)
   writer.le16(22, partition_number);
   write_entity_id(writer, 24, "+NSR03");
+  writer.le32(56, header.table_bytes);      // Partition Header: Unallocated Space Table の長さ
+  writer.le32(64, header.bitmap_bytes);     // Partition Header: Unallocated Space Bitmap の長さ
+  writer.le32(68, header.bitmap_position);  // Partition Header: Unallocated Space Bitmap の位置
   writer.le32(184, access_type);
   writer.le32(188, start_lba);
   writer.le32(192, static_cast<std::uint32_t>(blocks));
-  write_entity_id(writer, 196, "*blurayfs test");
+  write_entity_id(writer, 196, "*rurifs test");
   return writer.take();
 }
 
@@ -675,7 +695,7 @@ std::vector<std::byte> make_lvd(PartitionMapKind kind, std::uint16_t partition_n
                                 bool has_lvid, std::uint32_t integrity_lba,
                                 const std::optional<MetadataPartitionMapSpec>& metadata,
                                 std::uint32_t file_set_block, std::uint16_t file_set_partition,
-                                bool has_second_partition) {
+                                bool has_second_partition, std::uint8_t domain_flags) {
   // Metadata Partition Map は、実データを収める下敷きの Physical Partition の
   // 上に重なるものであり、単独では現れない。
   // `with_metadata_partition_map()` が指定された場合だけ、下敷きの Partition Map を
@@ -709,11 +729,12 @@ std::vector<std::byte> make_lvd(PartitionMapKind kind, std::uint16_t partition_n
   Writer writer(kLvdBaseSize + map.size());
   writer.le32(16, 4);
   write_charspec(writer, 20);
-  write_dstring(writer, 84, "BLURAYFS LOGICAL VOLUME", 128);
+  write_dstring(writer, 84, "RURIFS LOGICAL VOLUME", 128);
   writer.le32(212, static_cast<std::uint32_t>(kLogicalBlockSize));
 
   // Domain Identifier の接尾は UDF リビジョン (2.60) とドメインフラグ。
-  const std::array<std::byte, 3> domain_suffix{std::byte{0x60}, std::byte{0x02}, std::byte{0x00}};
+  const std::array<std::byte, 3> domain_suffix{std::byte{0x60}, std::byte{0x02},
+                                               std::byte{domain_flags}};
   write_entity_id(writer, 216, "*OSTA UDF Compliant", domain_suffix);
 
   // Logical Volume Contents Use: File Set Descriptor を指す long_ad。
@@ -722,7 +743,7 @@ std::vector<std::byte> make_lvd(PartitionMapKind kind, std::uint16_t partition_n
 
   writer.le32(264, static_cast<std::uint32_t>(map.size()));  // Map Table Length
   writer.le32(268, map_count);                               // Number of Partition Maps
-  write_entity_id(writer, 272, "*blurayfs test");
+  write_entity_id(writer, 272, "*rurifs test");
 
   // LVID を置かない場合は Integrity Sequence Extent を長さ 0 にする。
   // 「参照はあるが中身が空」ではなく「参照そのものがない」状態を表す。
@@ -747,22 +768,25 @@ std::vector<std::byte> make_td() { return std::vector<std::byte>(kFixedDescripto
 
 std::vector<std::byte> make_unknown() { return std::vector<std::byte>(kFixedDescriptorSize); }
 
-std::vector<std::byte> make_lvid(std::uint64_t total_blocks, std::uint32_t free_space) {
-  Writer writer(kLvidSize);
+std::vector<std::byte> make_lvid(std::uint64_t total_blocks, std::uint32_t free_space,
+                                 std::uint64_t next_unique_id, std::uint32_t partitions) {
+  const std::size_t sizes = 80 + (std::size_t{partitions} * 4);
+  const std::size_t use = sizes + (std::size_t{partitions} * 4);
+  Writer writer(use + 46);
   write_timestamp(writer, 16);
   writer.le32(28, 1);  // Integrity Type: close
   write_extent_ad(writer, 32, 0, 0);
-  writer.le64(40, 1);           // Logical Volume Contents Use: Next Unique Id
-  writer.le32(72, 1);           // Number of Partitions
-  writer.le32(76, 46);          // Length of Implementation Use
-  writer.le32(80, free_space);  // Free Space Table
-  writer.le32(84, static_cast<std::uint32_t>(total_blocks - kPartitionStartLba));  // Size Table
-  write_entity_id(writer, 88, "*blurayfs test");
-  writer.le32(120, 0);      // Number of Files
-  writer.le32(124, 1);      // Number of Directories
-  writer.le16(128, 0x250);  // Minimum UDF Read Revision
-  writer.le16(130, 0x250);  // Minimum UDF Write Revision
-  writer.le16(132, 0x260);  // Maximum UDF Write Revision
+  writer.le64(40, next_unique_id);  // Logical Volume Contents Use: Next Unique Id
+  writer.le32(72, partitions);      // Number of Partitions
+  writer.le32(76, 46);              // Length of Implementation Use
+  writer.le32(80, free_space);      // Free Space Table（1 つ目の partition。ほかは 0）
+  writer.le32(sizes, static_cast<std::uint32_t>(total_blocks - kPartitionStartLba));  // Size Table
+  write_entity_id(writer, use, "*rurifs test");
+  writer.le32(use + 32, 0);      // Number of Files
+  writer.le32(use + 36, 1);      // Number of Directories
+  writer.le16(use + 40, 0x250);  // Minimum UDF Read Revision
+  writer.le16(use + 42, 0x250);  // Minimum UDF Write Revision
+  writer.le16(use + 44, 0x260);  // Maximum UDF Write Revision
   return writer.take();
 }
 
@@ -809,7 +833,8 @@ struct TreeLayout {
 // それ以外は Partition Map 1 件の配置で、Metadata File を置かない。
 [[nodiscard]] TreeLayout make_tree_layout(const std::optional<PartitionMapKind>& partition_map,
                                           const std::optional<MetadataPartitionMapSpec>& spec,
-                                          std::uint32_t branch_factor, std::uint32_t depth) {
+                                          std::uint32_t branch_factor, std::uint32_t depth,
+                                          bool declares_duplicate) {
   const bool is_large = depth > 0;
   const std::uint32_t base_lba = is_large ? kLargeTreeStartLba : kMetadataDataLba;
   const auto tree_blocks = is_large
@@ -828,13 +853,63 @@ struct TreeLayout {
                       .has_metadata_files = false,
                       .mirror_lba = 0};
   }
-  const MetadataPartitionMapSpec resolved = spec.value_or(default_metadata_spec(!is_large));
+  const MetadataPartitionMapSpec resolved =
+      spec.value_or(default_metadata_spec(!is_large && declares_duplicate));
   return TreeLayout{.space = metadata_space(base_lba, resolved.record_metadata_map_first),
                     .tree_blocks = tree_blocks,
                     .map_kind = PartitionMapKind::kMetadata,
                     .map_spec = resolved,
                     .has_metadata_files = true,
                     .mirror_lba = is_large ? base_lba : kMetadataMirrorDataLba};
+}
+// `with_space_bitmaps()` が置く 2 つの Space Bitmap のビット列。
+struct SpaceBitmaps {
+  std::uint32_t physical_blocks = 0;
+  std::vector<std::byte> physical;
+  std::uint32_t metadata_blocks = 0;
+  std::vector<std::byte> metadata;
+
+  [[nodiscard]] std::uint32_t physical_descriptor_bytes() const {
+    return static_cast<std::uint32_t>(kSpaceBitmapHeaderBytes + physical.size());
+  }
+};
+
+// partition の先頭の `kUsedPartitionBlocks` ブロックを使用中、残りを空きとし、Metadata File の
+// ブロックはすべて使用中とする。
+[[nodiscard]] SpaceBitmaps make_space_bitmaps(std::uint32_t partition_blocks,
+                                              std::uint32_t metadata_blocks) {
+  constexpr std::uint32_t kBitsPerByte = 8;
+  constexpr std::uint32_t kUsedPartitionBlocks = 40;
+  SpaceBitmaps bitmaps{.physical_blocks = partition_blocks,
+                       .physical = std::vector<std::byte>(
+                           (partition_blocks + kBitsPerByte - 1) / kBitsPerByte, std::byte{0}),
+                       .metadata_blocks = metadata_blocks,
+                       .metadata = std::vector<std::byte>(
+                           (metadata_blocks + kBitsPerByte - 1) / kBitsPerByte, std::byte{0})};
+  for (std::uint32_t block = kUsedPartitionBlocks; block < partition_blocks; ++block) {
+    bitmaps.physical[block / kBitsPerByte] |= std::byte{1} << (block % kBitsPerByte);
+  }
+  return bitmaps;
+}
+
+// Unallocated Space Bitmap と、Metadata Bitmap File の File Entry と中身を置く。
+void place_space_bitmaps(const BlockWriter& place_block, const SpaceBitmaps& bitmaps) {
+  place_block(kSpaceBitmapLba,
+              build_space_bitmap_descriptor(partition_block_of(kSpaceBitmapLba),
+                                            bitmaps.physical_blocks, bitmaps.physical));
+  constexpr std::uint8_t kFileTypeMetadataBitmap = 252;
+  const auto length = static_cast<std::uint32_t>(kSpaceBitmapHeaderBytes + bitmaps.metadata.size());
+  const std::vector<std::byte> extent =
+      encode_short_ad(length, 0, partition_block_of(kMetadataBitmapLba));
+  place_block(kMetadataBitmapFileIcbLba,
+              build_file_entry({.tag_location = partition_block_of(kMetadataBitmapFileIcbLba),
+                                .file_type = kFileTypeMetadataBitmap,
+                                .icb_flags = kAdTypeShort,
+                                .information_length = length,
+                                .allocation_descriptors = extent}));
+  place_block(kMetadataBitmapLba,
+              build_space_bitmap_descriptor(partition_block_of(kMetadataBitmapLba),
+                                            bitmaps.metadata_blocks, bitmaps.metadata));
 }
 }  // namespace
 
@@ -917,8 +992,36 @@ ImageBuilder& ImageBuilder::with_free_space(std::uint32_t blocks) {
   return *this;
 }
 
+ImageBuilder& ImageBuilder::with_next_unique_id(std::uint64_t value) {
+  next_unique_id_ = value;
+  return *this;
+}
+
 ImageBuilder& ImageBuilder::with_second_partition(std::uint32_t access_type) {
   second_partition_access_type_ = access_type;
+  return *this;
+}
+
+ImageBuilder& ImageBuilder::with_partition_access_type(std::uint32_t access_type) {
+  partition_access_type_ = access_type;
+  return *this;
+}
+
+ImageBuilder& ImageBuilder::with_unallocated_space(std::uint32_t table_bytes,
+                                                   std::uint32_t bitmap_bytes) {
+  unallocated_space_table_bytes_ = table_bytes;
+  unallocated_space_bitmap_bytes_ = bitmap_bytes;
+  return *this;
+}
+
+ImageBuilder& ImageBuilder::with_space_bitmaps() {
+  space_bitmaps_ = true;
+  return *this;
+}
+
+ImageBuilder& ImageBuilder::with_domain_flags(std::uint8_t lvd_flags, std::uint8_t fsd_flags) {
+  lvd_domain_flags_ = lvd_flags;
+  file_set_domain_flags_ = fsd_flags;
   return *this;
 }
 
@@ -992,6 +1095,11 @@ ImageBuilder& ImageBuilder::with_permissions(std::uint32_t file_permissions,
 ImageBuilder& ImageBuilder::with_regular_file_extended_attributes(
     std::vector<std::byte> attributes) {
   regular_file_extended_attributes_ = std::move(attributes);
+  return *this;
+}
+
+ImageBuilder& ImageBuilder::with_regular_file_content(std::string content) {
+  regular_file_content_ = std::move(content);
   return *this;
 }
 
@@ -1073,8 +1181,17 @@ std::uint32_t ImageBuilder::tail_avdp_lba() const {
 std::vector<std::byte> ImageBuilder::build() const {
   std::vector<std::byte> image(static_cast<std::size_t>(total_blocks_) * kLogicalBlockSize,
                                std::byte{0});
-  const TreeLayout layout = make_tree_layout(partition_map_, metadata_partition_map_,
-                                             large_tree_branch_factor_, large_tree_depth_);
+  TreeLayout layout =
+      make_tree_layout(partition_map_, metadata_partition_map_, large_tree_branch_factor_,
+                       large_tree_depth_, !space_bitmaps_);
+  if (space_bitmaps_ && layout.map_spec.has_value()) {
+    layout.map_spec->metadata_bitmap_file_location = partition_block_of(kMetadataBitmapFileIcbLba);
+  }
+  const std::uint32_t partition_blocks =
+      (second_partition_access_type_.has_value() ? kSecondPartitionStartLba
+                                                 : static_cast<std::uint32_t>(total_blocks_)) -
+      kPartitionStartLba;
+  const SpaceBitmaps bitmaps = make_space_bitmaps(partition_blocks, layout.tree_blocks);
 
   const BlockWriter place_block(image);
 
@@ -1128,8 +1245,16 @@ std::vector<std::byte> ImageBuilder::build() const {
       const bool second = second_partition_access_type_.has_value();
       const std::uint32_t end_lba =
           second ? kSecondPartitionStartLba : static_cast<std::uint32_t>(total_blocks_);
-      push(kTagPartition, make_pd(0, second ? kAccessTypeOverwritable : kAccessTypeReadOnly,
-                                  kPartitionStartLba, end_lba - kPartitionStartLba));
+      const std::uint32_t access_type =
+          partition_access_type_.value_or(second ? kAccessTypeOverwritable : kAccessTypeReadOnly);
+      push(kTagPartition,
+           make_pd(
+               0, access_type, kPartitionStartLba, end_lba - kPartitionStartLba,
+               PartitionHeaderLengths{
+                   .table_bytes = unallocated_space_table_bytes_,
+                   .bitmap_bytes = space_bitmaps_ ? bitmaps.physical_descriptor_bytes()
+                                                  : unallocated_space_bitmap_bytes_,
+                   .bitmap_position = space_bitmaps_ ? partition_block_of(kSpaceBitmapLba) : 0}));
       if (second) {
         push(kTagPartition,
              make_pd(kSecondPartitionNumber, *second_partition_access_type_,
@@ -1137,10 +1262,11 @@ std::vector<std::byte> ImageBuilder::build() const {
       }
     }
     if (has_lvd_) {
-      push(kTagLogicalVolume, make_lvd(layout.map_kind, partition_map_number_, has_lvid_,
-                                       integrity_lba_.value_or(kLvidLba), layout.map_spec,
-                                       layout.space.recorded(kFileSetBlock), layout.space.partition,
-                                       second_partition_access_type_.has_value()));
+      push(kTagLogicalVolume,
+           make_lvd(layout.map_kind, partition_map_number_, has_lvid_,
+                    integrity_lba_.value_or(kLvidLba), layout.map_spec,
+                    layout.space.recorded(kFileSetBlock), layout.space.partition,
+                    second_partition_access_type_.has_value(), lvd_domain_flags_));
     }
     push(kTagUnallocatedSpace, make_usd(total_blocks_));
     if (unknown_descriptor_) {
@@ -1157,9 +1283,12 @@ std::vector<std::byte> ImageBuilder::build() const {
   }
   if (has_main_vds_) {
     if (has_lvid_) {
-      descriptors.push_back(PlacedDescriptor{.lba = kLvidLba,
-                                             .tag_id = kTagLogicalVolumeIntegrity,
-                                             .body = make_lvid(total_blocks_, free_space_)});
+      descriptors.push_back(PlacedDescriptor{
+          .lba = kLvidLba,
+          .tag_id = kTagLogicalVolumeIntegrity,
+          .body = make_lvid(total_blocks_, free_space_, next_unique_id_,
+                            1U + (second_partition_access_type_.has_value() ? 1U : 0U) +
+                                (layout.map_spec.has_value() ? 1U : 0U))});
     }
   }
 
@@ -1207,7 +1336,9 @@ std::vector<std::byte> ImageBuilder::build() const {
                         .regular_file_attributes = regular_file_extended_attributes_.has_value()
                                                        ? &*regular_file_extended_attributes_
                                                        : nullptr,
-                        .character_device = character_device_});
+                        .regular_file_content = regular_file_content_,
+                        .character_device = character_device_,
+                        .file_set_domain_flags = file_set_domain_flags_});
     }
   }
 
@@ -1221,6 +1352,10 @@ std::vector<std::byte> ImageBuilder::build() const {
     }
   }
 
+  if (space_bitmaps_) {
+    place_space_bitmaps(place_block, bitmaps);
+  }
+
   if (truncate_lba_.has_value()) {
     const std::size_t cut =
         (static_cast<std::size_t>(*truncate_lba_) * kLogicalBlockSize) + kTruncatedPrefixBytes;
@@ -1230,4 +1365,4 @@ std::vector<std::byte> ImageBuilder::build() const {
   return image;
 }
 
-}  // namespace blurayfs::image
+}  // namespace rurifs::image

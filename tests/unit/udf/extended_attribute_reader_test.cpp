@@ -1,4 +1,4 @@
-#include "blurayfs/udf/extended_attribute_reader.hpp"
+#include "rurifs/udf/extended_attribute_reader.hpp"
 
 #include <gtest/gtest.h>
 
@@ -10,18 +10,18 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/optical_device.hpp"
-#include "blurayfs/device/sense_data.hpp"
-#include "blurayfs/udf/allocation_descriptor_reader.hpp"
-#include "blurayfs/udf/partition_mapper.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/device/optical_device.hpp"
+#include "rurifs/device/sense_data.hpp"
+#include "rurifs/udf/allocation_descriptor_reader.hpp"
+#include "rurifs/udf/partition_mapper.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
 #include "support/image/icb_builder.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr std::uint64_t kTotalBlocks = 64;
@@ -528,5 +528,124 @@ TEST(ExtendedAttributeReaderTest, ReadsAnIcbWhoseLogicalBlockNumberIsZero) {
   EXPECT_TRUE(has_action(failures, FailureAction::kSkipped));
 }
 
+// TU-40-22
+TEST(ExtendedAttributeReaderTest, ReadsAnExtentLongerThanAChunk) {
+  // Given
+  constexpr std::uint32_t kFirstLb = 10;
+  constexpr std::uint32_t kBlocks = 35;
+  std::vector<std::byte> image = blank_image();
+  std::vector<std::byte> expected;
+  for (std::uint32_t index = 0; index < kBlocks; ++index) {
+    const auto fill = static_cast<std::byte>(index + 1);
+    fill_block(image, kFirstLb + index, fill);
+    append(expected, filled(kLogicalBlockSize, fill));
+  }
+  const std::vector<std::byte> allocation =
+      image::encode_short_ad(kBlocks * kLogicalBlockSize, 0, kFirstLb);
+  place(image, kIcbLb, ea_icb_entry(allocation, expected.size()));
+  Harness harness(std::move(image));
+  ASSERT_TRUE(harness.refreshed);
+  ParseFailureLog failures(16);
+
+  // When
+  const ExtendedAttributeSpaces spaces =
+      harness.reader->read_spaces({}, lba_of(kIcbLb), failures, "/a");
+
+  // Then
+  EXPECT_EQ(spaces.icb, expected);
+  EXPECT_TRUE(failures.entries().empty());
+}
+
+// TU-40-23
+TEST(ExtendedAttributeReaderTest, DoesNotReadTheBlocksBeyondThePerFileLimit) {
+  // Given
+  constexpr std::size_t kLeft = std::size_t{4} * kLogicalBlockSize;
+  std::vector<std::byte> image = blank_image();
+  constexpr std::uint32_t kLength = 40 * kLogicalBlockSize;
+  place(image, kDataLb, filled(kLength, kFirstFill));
+  place(image, kIcbLb, ea_icb_entry(image::encode_short_ad(kLength, 0, kDataLb), kLength));
+  Harness harness(std::move(image));
+  ASSERT_TRUE(harness.refreshed);
+  // 上限より後ろのブロックだけがある 2 つ目の ECC ブロックの読み出しを失敗させる。
+  harness.device.add_injection_rule(
+      InjectionRule{.opcode = kOpcodeRead10,
+                    .lba = kSecondEccBlockLba,
+                    .skip_count = 0,
+                    .fire_count = 0,
+                    .sense = SenseData{.sense_key = kSenseKeyMediumError, .asc = 0x11, .ascq = 0}});
+  const std::vector<std::byte> embedded = filled(kMaxExtendedAttributeBytes - kLeft, kSecondFill);
+  ParseFailureLog failures(16);
+
+  // When
+  const ExtendedAttributeSpaces spaces =
+      harness.reader->read_spaces(embedded, lba_of(kIcbLb), failures, "/a");
+
+  // Then
+  EXPECT_EQ(spaces.icb, filled(kLeft, kFirstFill));
+  EXPECT_FALSE(has_failure(failures, ErrorCode::kDeviceIo));
+}
+
+constexpr PartitionRef kMetadataRef = 1;
+constexpr std::uint32_t kMetadataFileIcbLb = 2;
+constexpr std::uint32_t kMetadataBlocks = 2;
+
+std::vector<PartitionEntry> partitions_with_metadata() {
+  const LogicalBlockAddress metadata_file_icb = lba_of(kMetadataFileIcbLb);
+  return {PartitionEntry{.reference_number = kPartitionRef,
+                         .kind = PartitionMapKind::kPhysical,
+                         .starting_location = kPartitionStart,
+                         .length_blocks = kTotalBlocks - kPartitionStart,
+                         .free_blocks = 0,
+                         .metadata_payload = std::nullopt},
+          PartitionEntry{.reference_number = kMetadataRef,
+                         .kind = PartitionMapKind::kMetadata,
+                         .starting_location = 0,
+                         .length_blocks = kMetadataBlocks,
+                         .free_blocks = 0,
+                         .metadata_payload = MetadataPartitionMapPayload{
+                             .metadata_file_icb = metadata_file_icb,
+                             .metadata_mirror_file_icb = metadata_file_icb,
+                             .metadata_bitmap_file_icb = std::nullopt,
+                             .allocation_unit_size = 1,
+                             .alignment_unit_size = 1,
+                             .duplicate_metadata_flag = false,
+                             .read_only_partition = std::nullopt}}};
+}
+
+// TU-40-24
+TEST(ExtendedAttributeReaderTest, ReadsAnExtentAcrossTheRunsOfTheMetadataFile) {
+  // Given
+  constexpr std::uint32_t kLength = kMetadataBlocks * kLogicalBlockSize;
+  std::vector<std::byte> image = blank_image();
+  fill_block(image, kDataLb, kFirstFill);
+  fill_block(image, kFarLb, kFarFill);
+  std::vector<std::byte> runs = image::encode_short_ad(kLogicalBlockSize, 0, kDataLb);
+  append(runs, image::encode_short_ad(kLogicalBlockSize, 0, kFarLb));
+  place(image, kMetadataFileIcbLb,
+        image::build_file_entry({.tag_location = kMetadataFileIcbLb,
+                                 .file_type = 5,
+                                 .icb_flags = kAdTypeShort,
+                                 .information_length = kLength,
+                                 .allocation_descriptors = runs}));
+  place(image, kIcbLb,
+        ea_icb_entry(image::encode_long_ad(kLength, 0, 0, kMetadataRef), kLength, kAdTypeLong));
+  Harness harness(std::move(image));
+  ASSERT_TRUE(harness.refreshed);
+  ParseFailureLog failures(16);
+  harness.partitions = PartitionMapper(partitions_with_metadata());
+  ASSERT_TRUE(harness.partitions.resolve_metadata(*harness.prefetcher, *harness.adr, failures,
+                                                  harness.logger));
+
+  // When
+  const ExtendedAttributeSpaces spaces =
+      harness.reader->read_spaces({}, lba_of(kIcbLb), failures, "/a");
+
+  // Then
+  std::vector<std::byte> expected = filled(kLogicalBlockSize, kFirstFill);
+  append(expected, filled(kLogicalBlockSize, kFarFill));
+  EXPECT_EQ(spaces.icb, expected);
+  EXPECT_TRUE(failures.entries().empty());
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

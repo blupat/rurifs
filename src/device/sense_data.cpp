@@ -1,6 +1,8 @@
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/device/sense_data.hpp"
 
-namespace blurayfs {
+#include "rurifs/device/optical_device.hpp"
+
+namespace rurifs {
 namespace {
 
 // 固定形式センスデータの配置。
@@ -8,6 +10,8 @@ constexpr std::size_t kResponseCodeOffset = 0;
 constexpr std::size_t kSenseKeyOffset = 2;
 constexpr std::size_t kAscOffset = 12;
 constexpr std::size_t kAscqOffset = 13;
+constexpr std::size_t kSenseKeySpecificOffset = 15;
+constexpr std::size_t kProgressIndicationOffset = 16;
 
 // ASC / ASCQ を取り出すために必要な最小長。
 constexpr std::size_t kFixedSenseMinimumSize = kAscqOffset + 1;
@@ -16,6 +20,7 @@ constexpr std::uint8_t kResponseCodeMask = 0x7F;
 constexpr std::uint8_t kSenseKeyMask = 0x0F;
 constexpr std::uint8_t kFixedCurrentResponseCode = 0x70;
 constexpr std::uint8_t kFixedDeferredResponseCode = 0x71;
+constexpr std::uint8_t kSenseKeySpecificValidBit = 0x80;
 
 std::uint8_t byte_at(std::span<const std::byte> buffer, std::size_t index) noexcept {
   return std::to_integer<std::uint8_t>(buffer[index]);
@@ -60,6 +65,10 @@ bool is_no_medium(const SenseData& sense) noexcept {
     return false;
   }
   return sense.asc == kAscMediumNotPresent;
+}
+
+bool is_medium_format_corrupted(const SenseData& sense) noexcept {
+  return sense.asc == kAscFormatCorrupted;
 }
 
 bool is_tray_open(const SenseData& sense) noexcept {
@@ -126,7 +135,23 @@ std::optional<SenseData> parse_sense(std::span<const std::byte> buffer) noexcept
   return SenseData{
       .sense_key = static_cast<std::uint8_t>(byte_at(buffer, kSenseKeyOffset) & kSenseKeyMask),
       .asc = byte_at(buffer, kAscOffset),
-      .ascq = byte_at(buffer, kAscqOffset)};
+      .ascq = byte_at(buffer, kAscqOffset),
+      .is_deferred = response_code == kFixedDeferredResponseCode};
 }
 
-}  // namespace blurayfs
+bool is_format_in_progress(const SenseData& sense) noexcept {
+  return is_not_ready(sense) && sense.asc == kAscLogicalUnitNotReady &&
+         sense.ascq == kAscqFormatInProgress;
+}
+
+std::optional<std::uint16_t> parse_progress_indication(std::span<const std::byte> buffer) noexcept {
+  if (buffer.size() < kRequestSenseDataSize) {
+    return std::nullopt;
+  }
+  if ((byte_at(buffer, kSenseKeySpecificOffset) & kSenseKeySpecificValidBit) == 0) {
+    return std::nullopt;
+  }
+  return scsi_be16(buffer, kProgressIndicationOffset);
+}
+
+}  // namespace rurifs

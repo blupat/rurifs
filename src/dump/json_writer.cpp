@@ -1,11 +1,11 @@
-#include "blurayfs/dump/json_writer.hpp"
+#include "rurifs/dump/json_writer.hpp"
 
 #include <cstdint>
 #include <ostream>
 #include <string_view>
 #include <type_traits>
 
-namespace blurayfs {
+namespace rurifs {
 
 namespace {
 
@@ -213,4 +213,4 @@ void ArrayScope::write_separator() {
   empty_ = false;
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

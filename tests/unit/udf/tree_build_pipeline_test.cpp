@@ -1,4 +1,4 @@
-#include "blurayfs/udf/tree_build_pipeline.hpp"
+#include "rurifs/udf/tree_build_pipeline.hpp"
 
 #include <gtest/gtest.h>
 
@@ -10,21 +10,22 @@
 #include <variant>
 #include <vector>
 
-#include "blurayfs/block/recorded_range_map.hpp"
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/device/device_io_lock.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/media_info.hpp"
-#include "blurayfs/fs/metadata_tree.hpp"
-#include "blurayfs/udf/directory_tree_builder.hpp"
-#include "blurayfs/udf/partition_mapper.hpp"
-#include "blurayfs/udf/volume_probe.hpp"
+#include "rurifs/block/recorded_range_map.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/device/device_io_lock.hpp"
+#include "rurifs/device/media_info.hpp"
+#include "rurifs/fs/metadata_tree.hpp"
+#include "rurifs/udf/directory_tree_builder.hpp"
+#include "rurifs/udf/free_space.hpp"
+#include "rurifs/udf/partition_mapper.hpp"
+#include "rurifs/udf/volume_probe.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
 #include "support/image/image_builder.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 using image::ImageBuilder;
@@ -179,6 +180,27 @@ TEST(TreeBuildPipelineTest, WiresABuilderThatBuildsTheTree) {
   EXPECT_NE(built.value_or_null(), nullptr);
 }
 
+// TU-36-90
+TEST(DirectoryTreeBuilderTest, ReadsTheFreeSpaceAfterBuildingTheTree) {
+  Harness harness(ImageBuilder{}.with_partition_access_type(4).with_space_bitmaps().build());
+  const std::optional<VolumeLayout> layout = harness.probe();
+  ASSERT_TRUE(layout.has_value());
+  PartitionMapper partitions(layout->partitions);
+  ParseFailureLog failures(16);
+  TreeBuildPipeline pipeline(harness.lock, harness.range, harness.statistics, harness.logger,
+                             harness.config);
+  const TreeBuildWiring wiring = pipeline.wire(partitions, failures);
+  const auto* wired = std::get_if<std::reference_wrapper<DirectoryTreeBuilder>>(&wiring);
+  ASSERT_NE(wired, nullptr);
+  const Result<MetadataTree> built = wired->get().build(*layout, failures);
+  ASSERT_NE(built.value_or_null(), nullptr);
+
+  const std::optional<FreeSpace> space = wired->get().read_free_space(failures);
+
+  EXPECT_TRUE(space.has_value());
+  EXPECT_EQ(failures.total(), 0U);
+}
+
 // TU-64-02
 TEST(TreeBuildPipelineTest, ReportsTheTransferUnitStageWhenTheDriveCannotTransferAnEccBlock) {
   Harness harness(ImageBuilder{}.build(), kTooFewTransferBlocks);
@@ -244,4 +266,4 @@ TEST(TreeBuildPipelineTest, WiresAgainWhenWireIsCalledTwice) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

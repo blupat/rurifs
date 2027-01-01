@@ -1,4 +1,4 @@
-#include "blurayfs/udf/volume_probe.hpp"
+#include "rurifs/udf/volume_probe.hpp"
 
 #include <gtest/gtest.h>
 
@@ -13,20 +13,20 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/block/recorded_range_map.hpp"
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/statistics.hpp"
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/device/device_io_lock.hpp"
-#include "blurayfs/device/image_optical_device.hpp"
-#include "blurayfs/device/media_info.hpp"
-#include "blurayfs/device/optical_device.hpp"
-#include "blurayfs/device/sense_data.hpp"
+#include "rurifs/block/recorded_range_map.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/statistics.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/device/device_io_lock.hpp"
+#include "rurifs/device/media_info.hpp"
+#include "rurifs/device/optical_device.hpp"
+#include "rurifs/device/sense_data.hpp"
+#include "rurifs/virtual_disc/image_optical_device.hpp"
 #include "support/image/image_builder.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 using image::ImageBuilder;
@@ -79,6 +79,47 @@ struct Harness {
       [identifier](const VolumeRecognitionEntry& entry) { return entry.identifier == identifier; });
 }
 
+class ShortReadDevice final : public OpticalDevice {
+ public:
+  explicit ShortReadDevice(std::vector<std::byte> image) : inner_(std::move(image)) {}
+
+  Result<CommandOutcome> execute(std::span<const std::byte> cdb, DataBuffer& data,
+                                 std::chrono::milliseconds timeout) override {
+    Result<CommandOutcome> outcome = inner_.execute(cdb, data, timeout);
+    CommandOutcome* completed = outcome.value_or_null();
+    if (completed != nullptr && std::to_integer<std::uint8_t>(cdb.front()) == kOpcodeRead10) {
+      completed->transferred = 0;
+    }
+    return outcome;
+  }
+
+  [[nodiscard]] DeviceCapabilities capabilities() const override { return inner_.capabilities(); }
+
+ private:
+  ImageOpticalDevice inner_;
+};
+
+// TU-17-110
+TEST(VolumeProbeTest, ReturnsDeviceIoWhenAReadTransfersNothing) {
+  ShortReadDevice device(ImageBuilder{}.build());
+  Statistics statistics;
+  Logger logger;
+  DeviceIoLock lock(device, statistics, logger);
+  const MediaInfo media{.type = MediaType::kBdRe,
+                        .status = DiscStatus::kOther,
+                        .total_blocks = 4096,
+                        .sequential_without_pow = false};
+  const RecordedRangeMap recorded(media);
+  ParseFailureLog failures(kFailureCapacity);
+  VolumeProbe probe(lock, logger);
+
+  const Result<VolumeLayout> result = probe.probe(media, recorded, 1, failures);
+
+  const Error* error = result.error_if_failed();
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::kDeviceIo);
+}
+
 // TU-17-01
 TEST(VolumeProbeTest, StandardImageIsProbedWithoutFailures) {
   Harness harness(ImageBuilder{}.build());
@@ -89,8 +130,8 @@ TEST(VolumeProbeTest, StandardImageIsProbedWithoutFailures) {
   const VolumeLayout* layout = result.value_or_null();
   ASSERT_NE(layout, nullptr);
   EXPECT_TRUE(failures.empty());
-  EXPECT_EQ(layout->volume_identifier, "BLURAYFS TEST");
-  EXPECT_EQ(layout->logical_volume_identifier, "BLURAYFS LOGICAL VOLUME");
+  EXPECT_EQ(layout->volume_identifier, "RURIFS TEST");
+  EXPECT_EQ(layout->logical_volume_identifier, "RURIFS LOGICAL VOLUME");
   EXPECT_EQ(layout->volume_set_identifier.size(), 128U);
   EXPECT_EQ(layout->partitions.size(), 2U);
   EXPECT_EQ(layout->partitions.front().starting_location, image::kPartitionStartLba);
@@ -282,7 +323,7 @@ TEST(VolumeProbeTest, FallsBackToTheReserveSequence) {
 
   const VolumeLayout* layout = result.value_or_null();
   ASSERT_NE(layout, nullptr);
-  EXPECT_EQ(layout->volume_identifier, "BLURAYFS TEST");
+  EXPECT_EQ(layout->volume_identifier, "RURIFS TEST");
   EXPECT_TRUE(has_failure(failures, ErrorCode::kBadTagCrc));
   EXPECT_TRUE(has_failure(failures, ErrorCode::kUnsupportedFormat));
 }
@@ -402,6 +443,23 @@ TEST(VolumeProbeTest, FailsWhenTheLogicalVolumeDescriptorIsMissing) {
   EXPECT_EQ(error->code, ErrorCode::kUnsupportedFormat);
 }
 
+// TU-17-114
+TEST(VolumeProbeTest, KeepsTheLocationAndImplementationOfTheIntegrityDescriptor) {
+  // Given
+  Harness harness(ImageBuilder{}.build());
+  ParseFailureLog failures(kFailureCapacity);
+
+  // When
+  const Result<VolumeLayout> result = run_probe(harness, failures);
+
+  // Then
+  const VolumeLayout* layout = result.value_or_null();
+  ASSERT_NE(layout, nullptr);
+  ASSERT_TRUE(layout->integrity.has_value());
+  EXPECT_EQ(layout->integrity->location, image::kLvidLba);
+  EXPECT_EQ(layout->integrity->implementation_id.identifier_string(), "*rurifs test");
+}
+
 // TU-17-24
 TEST(VolumeProbeTest, ReadsIntegrityDescriptor) {
   Harness harness(ImageBuilder{}.build());
@@ -456,7 +514,7 @@ TEST(VolumeProbeTest, FallsBackWhenTheMainSequenceCannotBeRead) {
   const VolumeLayout* layout = result.value_or_null();
   ASSERT_NE(layout, nullptr);
   EXPECT_TRUE(has_failure(failures, ErrorCode::kDeviceIo));
-  EXPECT_EQ(layout->volume_identifier, "BLURAYFS TEST");
+  EXPECT_EQ(layout->volume_identifier, "RURIFS TEST");
 }
 
 // TU-17-28
@@ -1783,5 +1841,57 @@ TEST(VolumeProbeTest, RecordsTheReadOnlyPartitionInTheMetadataPartitionMap) {
   EXPECT_EQ(payload->read_only_partition, std::optional<PartitionRef>{kReadOnlyRef});
 }
 
+// TU-17-111
+TEST(VolumeProbeTest, CarriesTheAccessTypeAndTheUnallocatedSpaceBitmapOfThePartition) {
+  constexpr std::uint32_t kOverwritable = 4;
+  Harness harness(ImageBuilder{}
+                      .with_partition_access_type(kOverwritable)
+                      .with_unallocated_space(0, 4096)
+                      .build());
+  ParseFailureLog failures(kFailureCapacity);
+
+  const Result<VolumeLayout> result = run_probe(harness, failures);
+
+  const VolumeLayout* layout = result.value_or_null();
+  ASSERT_NE(layout, nullptr);
+  ASSERT_FALSE(layout->partitions.empty());
+  for (const PartitionEntry& entry : layout->partitions) {
+    EXPECT_EQ(entry.access_type, kOverwritable);
+    EXPECT_TRUE(entry.has_unallocated_space_bitmap);
+    EXPECT_FALSE(entry.has_unallocated_space_table);
+  }
+}
+
+// TU-17-112
+TEST(VolumeProbeTest, CarriesTheUnallocatedSpaceTableOfThePartition) {
+  Harness harness(ImageBuilder{}.with_unallocated_space(2048, 0).build());
+  ParseFailureLog failures(kFailureCapacity);
+
+  const Result<VolumeLayout> result = run_probe(harness, failures);
+
+  const VolumeLayout* layout = result.value_or_null();
+  ASSERT_NE(layout, nullptr);
+  ASSERT_FALSE(layout->partitions.empty());
+  for (const PartitionEntry& entry : layout->partitions) {
+    EXPECT_TRUE(entry.has_unallocated_space_table);
+  }
+}
+
+// TU-17-113
+TEST(VolumeProbeTest, CarriesThePositionOfTheUnallocatedSpaceBitmap) {
+  Harness harness(ImageBuilder{}.with_space_bitmaps().build());
+  ParseFailureLog failures(kFailureCapacity);
+
+  const Result<VolumeLayout> result = run_probe(harness, failures);
+
+  const VolumeLayout* layout = result.value_or_null();
+  ASSERT_NE(layout, nullptr);
+  const auto physical =
+      std::ranges::find(layout->partitions, PartitionMapKind::kPhysical, &PartitionEntry::kind);
+  ASSERT_NE(physical, layout->partitions.end());
+  EXPECT_EQ(physical->unallocated_space_bitmap_block,
+            image::kSpaceBitmapLba - image::kPartitionStartLba);
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

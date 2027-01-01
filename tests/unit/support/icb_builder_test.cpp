@@ -10,7 +10,7 @@
 
 #include "support/image/udf_crc.hpp"
 
-namespace blurayfs::image {
+namespace rurifs::image {
 namespace {
 
 std::uint16_t le16_at(std::span<const std::byte> bytes, std::size_t offset) {
@@ -247,15 +247,14 @@ TEST(IcbBuilderTest, WritesTheModificationMonthOnlyIntoTheModificationTime) {
 }
 
 // TU-22-46
-TEST(IcbBuilderTest, EncodesABlurayfsXattrAttribute) {
+TEST(IcbBuilderTest, EncodesARurifsXattrAttribute) {
   const std::vector<std::byte> value = to_bytes("AB");
   const std::vector<std::byte> attribute =
-      encode_blurayfs_xattr_attribute("user.test", std::span<const std::byte>(value));
+      encode_rurifs_xattr_attribute("user.test", std::span<const std::byte>(value));
 
   EXPECT_EQ(le32_at(attribute, kAttributeTypeOffset), 2048U);
-  EXPECT_EQ(
-      text_at(attribute, kImplementationIdentifierOffset + 1, kBlurayfsXattrIdentifier.size()),
-      kBlurayfsXattrIdentifier);
+  EXPECT_EQ(text_at(attribute, kImplementationIdentifierOffset + 1, kRurifsXattrIdentifier.size()),
+            kRurifsXattrIdentifier);
   EXPECT_EQ(le16_at(attribute, kImplementationUseOffset), header_checksum_of(attribute));
   EXPECT_EQ(le32_at(attribute, kImplementationUseOffset + 2), 9U);  // 名前長
   EXPECT_EQ(le32_at(attribute, kImplementationUseOffset + 6), 2U);  // 値長
@@ -278,5 +277,71 @@ TEST(IcbBuilderTest, RoundsAnAttributeLengthUpToAMultipleOfFour) {
   EXPECT_EQ(std::to_integer<std::uint8_t>(attribute[19]), 0U);
 }
 
+// TU-22-82
+TEST(IcbBuilderTest, WritesAUniqueIdDerivedFromTheTagLocationByDefault) {
+  // When
+  const std::vector<std::byte> entry =
+      build_file_entry({.tag_location = 5, .allocation_descriptors = {}});
+  const std::vector<std::byte> extended =
+      build_extended_file_entry({.tag_location = 5, .allocation_descriptors = {}});
+
+  // Then
+  EXPECT_EQ(le32_at(entry, 160), 21U);
+  EXPECT_EQ(le32_at(entry, 164), 0U);
+  EXPECT_EQ(le32_at(extended, 200), 21U);
+  EXPECT_EQ(le32_at(extended, 204), 0U);
+}
+
+// TU-22-83
+TEST(IcbBuilderTest, WritesTheGivenUniqueId) {
+  // When
+  const std::vector<std::byte> entry =
+      build_file_entry({.tag_location = 5, .allocation_descriptors = {}, .unique_id = 77});
+  const std::vector<std::byte> extended =
+      build_extended_file_entry({.tag_location = 5, .allocation_descriptors = {}, .unique_id = 77});
+
+  // Then
+  EXPECT_EQ(le32_at(entry, 160), 77U);
+  EXPECT_EQ(le32_at(extended, 200), 77U);
+}
+
+// TU-22-86
+TEST(IcbBuilderTest, WritesTheSystemStreamDirectoryIcb) {
+  // When
+  const std::vector<std::byte> descriptor =
+      build_file_set_descriptor({.tag_location = 2,
+                                 .logical_volume_identifier = "V",
+                                 .file_set_identifier = "S",
+                                 .system_stream_icb_block = 7,
+                                 .system_stream_icb_partition = 1});
+
+  // Then
+  EXPECT_EQ(le32_at(descriptor, 464), 2048U);
+  EXPECT_EQ(le32_at(descriptor, 468), 7U);
+  EXPECT_EQ(le16_at(descriptor, 472), 1U);
+}
+
+// TU-22-87
+TEST(IcbBuilderTest, LeavesTheSystemStreamDirectoryIcbZeroByDefault) {
+  // When
+  const std::vector<std::byte> descriptor = build_file_set_descriptor(
+      {.tag_location = 2, .logical_volume_identifier = "V", .file_set_identifier = "S"});
+
+  // Then
+  EXPECT_EQ(le32_at(descriptor, 464), 0U);
+  EXPECT_EQ(le32_at(descriptor, 468), 0U);
+  EXPECT_EQ(le16_at(descriptor, 472), 0U);
+}
+
+// TU-22-88
+TEST(IcbBuilderTest, WritesTheUdfUniqueIdOfAFileIdentifier) {
+  // When
+  const std::vector<std::byte> descriptor =
+      build_file_identifier({.icb_block = 9, .name = "a", .icb_unique_id = 0x12345678});
+
+  // Then
+  EXPECT_EQ(le32_at(descriptor, 32), 0x12345678U);
+}
+
 }  // namespace
-}  // namespace blurayfs::image
+}  // namespace rurifs::image

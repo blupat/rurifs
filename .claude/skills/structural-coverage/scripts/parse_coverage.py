@@ -23,7 +23,7 @@ CLI として実行した場合は標準入力から `llvm-cov show --show-branc
 畳んだ数（詳細は parse_show の docstring を参照）。
 
 使い方:
-    llvm-cov-20 show ... --show-branches=count --show-mcdc <srcファイル...> \
+    llvm-cov show ... --show-branches=count --show-mcdc <srcファイル...> \
       | parse_coverage.py [計測対象が1件のときのファイルパス]
 
 省略可能な引数は見出し行の補完に使う（詳細は parse_show の docstring を参照）。

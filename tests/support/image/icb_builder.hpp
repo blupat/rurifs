@@ -5,8 +5,8 @@
 // (AED) と short_ad / long_ad Allocation Descriptor の合成だけを提供する。
 //
 // `src/` に依存しない。CRC・Tag Checksum は `udf_crc.hpp` を典拠とする。
-#ifndef BLURAYFS_TESTS_SUPPORT_IMAGE_ICB_BUILDER_HPP
-#define BLURAYFS_TESTS_SUPPORT_IMAGE_ICB_BUILDER_HPP
+#ifndef RURIFS_TESTS_SUPPORT_IMAGE_ICB_BUILDER_HPP
+#define RURIFS_TESTS_SUPPORT_IMAGE_ICB_BUILDER_HPP
 
 #include <cstddef>
 #include <cstdint>
@@ -15,7 +15,7 @@
 #include <string_view>
 #include <vector>
 
-namespace blurayfs::image {
+namespace rurifs::image {
 
 // 1 論理ブロック (2048 バイト) の大きさ。`src/common/types.hpp` の
 // `kLogicalBlockSize` と意図的に重複する定数 (生成器は `src/` に依存しない)。
@@ -48,11 +48,17 @@ inline constexpr std::size_t kIcbLogicalBlockSize = 2048;
     std::uint32_t tag_location, std::uint32_t previous_location,
     std::span<const std::byte> allocation_descriptors, bool corrupt_checksum = false);
 
+// Space Bitmap Descriptor (Tag 264) を 1 論理ブロック分合成する。末尾はゼロで埋める。
+// number_of_bits: Number of Bits。bitmap: ビット列 (長さが Number of Bytes になる)。
+// ヘッダ (24 バイト) とビット列が 1 論理ブロックに収まること (16,192 ブロック分まで)
+[[nodiscard]] std::vector<std::byte> build_space_bitmap_descriptor(
+    std::uint32_t tag_location, std::uint32_t number_of_bits, std::span<const std::byte> bitmap);
+
 // Type=1 (現地時刻)、TimeZone=0 (UTC からの差なし) の Type and Timezone。
 inline constexpr std::uint16_t kLocalTimeUtc = 0x1000;
 
 // UDF タイムスタンプ 1 件、12 バイトを符号化する。
-// 値の妥当性は検証しない (暦として不正な組でもそのまま書く)。
+// 値の妥当性は検証しない (暦として不正な年月日の組でもそのまま書く)。
 [[nodiscard]] std::vector<std::byte> encode_timestamp(
     std::int16_t year, std::uint8_t month, std::uint8_t day, std::uint8_t hour, std::uint8_t minute,
     std::uint8_t second, std::uint16_t type_and_timezone = kLocalTimeUtc);
@@ -91,6 +97,8 @@ struct FileEntryParams {
   std::uint32_t extended_attribute_icb_block = 0;
   std::uint16_t extended_attribute_icb_partition = 0;
   std::uint32_t extended_attribute_icb_length = 0;
+  // UniqueID の欄。空なら `16 + tag_location` を書く (File Entry ごとに別の値になる)。
+  std::optional<std::uint64_t> unique_id{};
   bool corrupt_checksum = false;
 };
 
@@ -106,9 +114,9 @@ inline constexpr std::uint32_t kAllPermissionsGranted = 0x1CE7;
 // Extended File Entry (Tag 266) を 1 論理ブロック分合成する。末尾はゼロで埋める。
 [[nodiscard]] std::vector<std::byte> build_extended_file_entry(const FileEntryParams& params);
 
-// `*blurayfs Linux XATTR` の識別子。`src/udf/xattr_mapper.cpp` が同じ文字列を
+// `*rurifs Linux XATTR` の識別子。`src/udf/xattr_mapper.cpp` が同じ文字列を
 // 持つが、生成器は `src/` に依存しないため意図的に重複させる。
-inline constexpr std::string_view kBlurayfsXattrIdentifier = "*blurayfs Linux XATTR";
+inline constexpr std::string_view kRurifsXattrIdentifier = "*rurifs Linux XATTR";
 
 // Extended Attribute Header Descriptor (Tag 262) を合成する。
 //
@@ -152,10 +160,10 @@ inline constexpr std::string_view kBlurayfsXattrIdentifier = "*blurayfs Linux XA
 [[nodiscard]] std::vector<std::byte> encode_file_times_attribute(std::uint32_t existence,
                                                                  std::span<const std::byte> times);
 
-// `*blurayfs Linux XATTR` 形式の Implementation Use Extended Attribute を合成する。
+// `*rurifs Linux XATTR` 形式の Implementation Use Extended Attribute を合成する。
 //
 // 可変部は 名前長 (Uint32) / 値長 (Uint32) / 名前 / 値 の順に並ぶ。
-[[nodiscard]] std::vector<std::byte> encode_blurayfs_xattr_attribute(
+[[nodiscard]] std::vector<std::byte> encode_rurifs_xattr_attribute(
     std::string_view name, std::span<const std::byte> value);
 
 // File Identifier Descriptor (Tag 257) の合成パラメータ。
@@ -168,6 +176,8 @@ struct FileIdentifierParams {
   std::string_view name;  // 空なら Parent FID (L_FI=0)
   std::uint16_t length_of_implementation_use = 0;
   bool corrupt_checksum = false;
+  // ICB の long_ad の Implementation Use に書く UDF Unique ID。
+  std::uint32_t icb_unique_id = 0;
   // 値があれば name の代わりにこのバイト列をそのまま識別子領域へ書き込む。
   // 削除済みエントリの圧縮ID 254/255 は encode_cs0() の対象 (UTF-8→CS0) 外であるため
   std::optional<std::vector<std::byte>> raw_identifier = std::nullopt;
@@ -187,12 +197,18 @@ struct FileSetParams {
   std::uint16_t root_icb_partition = 0;  // Root Directory ICB の Partition Reference Number
   std::string_view logical_volume_identifier;
   std::string_view file_set_identifier;
+  // 値があれば Domain Identifier に `*OSTA UDF Compliant`（UDF 2.60）と、この Domain Flags を書く。
+  // 無ければ Domain Identifier はゼロのまま。
+  std::optional<std::uint8_t> domain_flags{};
+  // System Stream Directory ICB の位置。ブロックと partition がどちらも 0 なら「無し」。
+  std::uint32_t system_stream_icb_block = 0;
+  std::uint16_t system_stream_icb_partition = 0;
   bool corrupt_checksum = false;
 };
 
 // File Set Descriptor (Tag 256) を 1 論理ブロック分合成する。末尾はゼロで埋める。
 [[nodiscard]] std::vector<std::byte> build_file_set_descriptor(const FileSetParams& params);
 
-}  // namespace blurayfs::image
+}  // namespace rurifs::image
 
-#endif  // BLURAYFS_TESTS_SUPPORT_IMAGE_ICB_BUILDER_HPP
+#endif  // RURIFS_TESTS_SUPPORT_IMAGE_ICB_BUILDER_HPP

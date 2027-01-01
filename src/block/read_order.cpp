@@ -1,11 +1,11 @@
-#include "blurayfs/block/read_order.hpp"
+#include "rurifs/block/read_order.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <type_traits>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 static_assert(!std::is_copy_constructible_v<ReadOrder::Turn>);
@@ -48,4 +48,4 @@ void ReadOrder::finish(std::uint64_t ticket) {
   changed_.notify_all();
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -1,6 +1,8 @@
-#include "blurayfs/fuse/fuse_adapter.hpp"
+#include "rurifs/fuse/fuse_adapter.hpp"
 
+#include <linux/falloc.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 
 #include <array>
 #include <bit>
@@ -8,6 +10,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <memory>
 #include <source_location>
@@ -18,10 +21,10 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/types.hpp"
-#include "blurayfs/fuse/errno_map.hpp"
+#include "rurifs/common/types.hpp"
+#include "rurifs/fuse/errno_map.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 // CAP_SYS_ADMIN の bit 位置 (`<linux/capability.h>` の `CAP_SYS_ADMIN`)。
@@ -32,15 +35,14 @@ struct RequestedCapability {
   std::string_view name;
 };
 
-constexpr std::array<RequestedCapability, 8> kRequestedCapabilities{{
+constexpr std::array<RequestedCapability, 7> kRequestedCapabilities{{
     {.bit = FUSE_CAP_EXPORT_SUPPORT, .name = "FUSE_CAP_EXPORT_SUPPORT"},
     {.bit = FUSE_CAP_READDIRPLUS, .name = "FUSE_CAP_READDIRPLUS"},
     {.bit = FUSE_CAP_READDIRPLUS_AUTO, .name = "FUSE_CAP_READDIRPLUS_AUTO"},
     {.bit = FUSE_CAP_PARALLEL_DIROPS, .name = "FUSE_CAP_PARALLEL_DIROPS"},
     {.bit = FUSE_CAP_ASYNC_READ, .name = "FUSE_CAP_ASYNC_READ"},
-    {.bit = FUSE_CAP_SPLICE_READ, .name = "FUSE_CAP_SPLICE_READ"},
-    {.bit = FUSE_CAP_SPLICE_WRITE, .name = "FUSE_CAP_SPLICE_WRITE"},
-    {.bit = FUSE_CAP_SPLICE_MOVE, .name = "FUSE_CAP_SPLICE_MOVE"},
+    {.bit = FUSE_CAP_POSIX_ACL, .name = "FUSE_CAP_POSIX_ACL"},
+    {.bit = FUSE_CAP_DONT_MASK, .name = "FUSE_CAP_DONT_MASK"},
 }};
 
 std::string describe_capabilities(unsigned capable) {
@@ -57,6 +59,45 @@ std::string describe_capabilities(unsigned capable) {
   line.append(not_supported.empty() ? " none" : not_supported);
   return line;
 }
+
+class WriteReply final : public ThrottledReply {
+ public:
+  WriteReply(ReplySink& sink, fuse_req_t req, std::size_t written) noexcept
+      : sink_(sink), req_(req), written_(written) {}
+
+  void complete() override { sink_.write(req_, written_); }
+  void refuse() override { sink_.err(req_, to_errno(ErrorCode::kDeviceIo)); }
+
+ private:
+  ReplySink& sink_;
+  fuse_req_t req_;
+  std::size_t written_;
+};
+
+class ErrnoReply final : public PendingReply {
+ public:
+  ErrnoReply(ReplySink& sink, fuse_req_t req) noexcept : sink_(sink), req_(req) {}
+
+  void complete() override { sink_.err(req_, 0); }
+
+ private:
+  ReplySink& sink_;
+  fuse_req_t req_;
+};
+
+class AttrReply final : public PendingReply {
+ public:
+  AttrReply(ReplySink& sink, fuse_req_t req, const struct stat& attr, double timeout_sec) noexcept
+      : sink_(sink), req_(req), attr_(attr), timeout_sec_(timeout_sec) {}
+
+  void complete() override { sink_.attr(req_, attr_, timeout_sec_); }
+
+ private:
+  ReplySink& sink_;
+  fuse_req_t req_;
+  struct stat attr_;
+  double timeout_sec_;
+};
 
 }  // namespace
 
@@ -94,7 +135,8 @@ unsigned negotiate_want(unsigned capable) noexcept {
 }
 
 void configure_connection(fuse_conn_info& conn) noexcept {
-  conn.want |= negotiate_want(conn.capable);
+  conn.want = (conn.want | negotiate_want(conn.capable)) &
+              ~unsigned{FUSE_CAP_ATOMIC_O_TRUNC | FUSE_CAP_SPLICE_READ};
   conn.max_write = kEccBlockSize;
 }
 
@@ -119,16 +161,72 @@ struct timespec to_timespec(FileTime point) noexcept {
                   .tv_nsec = static_cast<long>(nanos.count())};
 }
 
+FileTime file_time_of(const timespec& value) noexcept {
+  return std::chrono::floor<std::chrono::microseconds>(
+      FileTime{std::chrono::seconds{value.tv_sec}} +
+      std::chrono::duration_cast<FileTime::duration>(std::chrono::nanoseconds{value.tv_nsec}));
+}
+
 }  // namespace
 
+FallocateMode fallocate_mode_of(int mode) noexcept {
+  switch (mode) {
+    case 0:
+      return FallocateMode::kReserve;
+    case FALLOC_FL_KEEP_SIZE:
+      return FallocateMode::kReserveKeepSize;
+    case FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE:
+      return FallocateMode::kPunchHole;
+    case FALLOC_FL_ZERO_RANGE:
+      return FallocateMode::kZeroRange;
+    case FALLOC_FL_ZERO_RANGE | FALLOC_FL_KEEP_SIZE:
+      return FallocateMode::kZeroRangeKeepSize;
+    default:
+      return FallocateMode::kUnsupported;
+  }
+}
+
+AttrChange attr_change_of(const struct stat& attr, int to_set, FileTime now) noexcept {
+  AttrChange change;
+  if ((to_set & FUSE_SET_ATTR_SIZE) != 0) {
+    change.size = static_cast<std::uint64_t>(attr.st_size);
+  }
+  if ((to_set & FUSE_SET_ATTR_MODE) != 0) {
+    change.mode = attr.st_mode;
+  }
+  if ((to_set & FUSE_SET_ATTR_UID) != 0) {
+    change.uid = attr.st_uid;
+  }
+  if ((to_set & FUSE_SET_ATTR_GID) != 0) {
+    change.gid = attr.st_gid;
+  }
+  if ((to_set & FUSE_SET_ATTR_ATIME_NOW) != 0) {
+    change.access = now;
+  } else if ((to_set & FUSE_SET_ATTR_ATIME) != 0) {
+    change.access = file_time_of(attr.st_atim);
+  }
+  if ((to_set & FUSE_SET_ATTR_MTIME_NOW) != 0) {
+    change.modify = now;
+  } else if ((to_set & FUSE_SET_ATTR_MTIME) != 0) {
+    change.modify = file_time_of(attr.st_mtim);
+  }
+  return change;
+}
+
 FuseAdapter::FuseAdapter(FileSystem& filesystem, const MountOptions& opts, Logger& log,
-                         Statistics& statistics, ReplySink& sink) noexcept
+                         Statistics& statistics, ReplySink& sink, Flusher* flusher,
+                         FileEditor* editor, NamespaceEditor* namespaces,
+                         XattrEditor* xattrs) noexcept
     : fs_(filesystem),
       opts_(opts),
       log_(log),
       statistics_(statistics),
       sink_(sink),
-      attr_policy_(opts.attr_policy()) {}
+      attr_policy_(opts.attr_policy()),
+      flusher_(flusher),
+      editor_(editor),
+      namespaces_(namespaces),
+      xattr_editor_(xattrs) {}
 
 struct stat FuseAdapter::to_stat(const InodeAttr& attr) noexcept {
   struct stat out{};
@@ -151,7 +249,7 @@ struct stat FuseAdapter::to_stat(const InodeAttr& attr) noexcept {
 fuse_entry_param FuseAdapter::to_entry_param(const InodeAttr& attr) const noexcept {
   fuse_entry_param entry{};
   entry.ino = attr.ino;
-  entry.generation = 0;  // inode 番号は ICB 位置から決定的に定まる (F-09)。世代は使わない
+  entry.generation = 0;  // inode 番号は UniqueID から決まり、再利用されない (F-09)。世代は使わない
   entry.attr = to_stat(attr);
   entry.attr_timeout = opts_.attr_timeout_sec;
   entry.entry_timeout = opts_.entry_timeout_sec;
@@ -227,18 +325,18 @@ void FuseAdapter::do_readlink(fuse_req_t req, Ino ino) {
 }
 
 void FuseAdapter::do_open(fuse_req_t req, Ino ino, fuse_file_info& info) {
-  // F-01: 書き込みを伴うフラグはオープン時点で EROFS。読み取り専用マウントであることを
-  // open(2) の呼び出し元へ即座に伝える (書き込みまで失敗を遅延させない)
-  if ((info.flags & (O_WRONLY | O_RDWR | O_TRUNC | O_CREAT)) != 0) {
+  int refused = O_TRUNC | O_CREAT;
+  if (flusher_ == nullptr) {
+    refused |= O_WRONLY | O_RDWR;
+  }
+  if ((info.flags & refused) != 0) {
     sink_.err(req, to_errno(ErrorCode::kReadOnly));
     return;
   }
   if (reply_if_medium_changed(req)) {
     return;
   }
-  const Snapshot snap = fs_.acquire_snapshot();
-  const Node* node = find_or_reply(req, snap, ino);
-  if (node == nullptr) {
+  if (!is_openable(req, ino)) {
     return;
   }
   info.keep_cache = 1;
@@ -246,8 +344,11 @@ void FuseAdapter::do_open(fuse_req_t req, Ino ino, fuse_file_info& info) {
   info.fh = std::bit_cast<std::uint64_t>(ahead.get());
   if (sink_.open(req, info) == 0) {
     [[maybe_unused]] const ReadAhead* released = ahead.release();
-  } else {
-    info.fh = 0;
+    return;
+  }
+  info.fh = 0;
+  if (namespaces_ != nullptr) {
+    static_cast<void>(namespaces_->release(ino));
   }
 }
 
@@ -267,12 +368,11 @@ void FuseAdapter::do_read(fuse_req_t req, Ino ino, std::size_t size, off_t off,
   if (reply_if_medium_changed(req)) {
     return;
   }
-  const Snapshot snap = fs_.acquire_snapshot();
   std::vector<char> buffer(size);
   ReadOrder::Turn turn = fs_.begin_read();
   const auto offset = static_cast<std::uint64_t>(off);
   const Result<std::size_t> result =
-      fs_.read_file(snap, ino, offset, std::as_writable_bytes(std::span<char>{buffer}), turn);
+      fs_.read_file(ino, offset, std::as_writable_bytes(std::span<char>{buffer}), turn);
   const std::size_t* filled = result.value_or_null();
   if (filled == nullptr) {
     const Error& error = *result.error_if_failed();
@@ -288,7 +388,7 @@ void FuseAdapter::do_read(fuse_req_t req, Ino ino, std::size_t size, off_t off,
     range = std::bit_cast<ReadAhead*>(info.fh)->on_read(offset, *filled);
   }
   sink_.buf(req, std::span<const char>{buffer.data(), *filled});
-  fs_.read_ahead(snap, ino, range, turn);
+  fs_.read_ahead(ino, range, turn);
 }
 
 void FuseAdapter::do_opendir(fuse_req_t req, fuse_file_info& info) {
@@ -470,6 +570,10 @@ void FuseAdapter::do_lseek(fuse_req_t req, Ino ino, off_t off, int whence,
   if (reply_if_medium_changed(req)) {
     return;
   }
+  if (off < 0) {
+    sink_.err(req, to_errno(ErrorCode::kNoDataAtOffset));
+    return;
+  }
   const Snapshot snap = fs_.acquire_snapshot();
   const auto target =
       (whence == SEEK_HOLE) ? FileSystem::SeekTarget::kHole : FileSystem::SeekTarget::kData;
@@ -485,20 +589,335 @@ void FuseAdapter::do_lseek(fuse_req_t req, Ino ino, off_t off, int whence,
 
 void FuseAdapter::do_forget(fuse_req_t req) const {
   // lookup count を保持しない。メタデータツリーはマウント中ずっと生存し、
-  // inode 番号は ICB 位置から決定的に定まるため、解放すべき資源が無い (F-09)
+  // inode 番号は UniqueID から決まるため、解放すべき資源が無い (F-09)
   sink_.none(req);
 }
 
-void FuseAdapter::do_flush(fuse_req_t req) const { sink_.err(req, 0); }
+void FuseAdapter::do_write(fuse_req_t req, Ino ino, std::span<const std::byte> data, off_t off) {
+  if (flusher_ == nullptr) {
+    reply_readonly(req);
+    return;
+  }
+  if (reply_if_change_refused(req)) {
+    return;
+  }
+  if (off < 0) {
+    sink_.err(req, EINVAL);
+    return;
+  }
+  prepare_for_change();
+  const Result<FileSystem::WriteOutcome> result =
+      fs_.write_file(ino, static_cast<std::uint64_t>(off), data);
+  const FileSystem::WriteOutcome* outcome = result.value_or_null();
+  if (outcome == nullptr) {
+    reply_error(req, *result.error_if_failed());
+    return;
+  }
+  flusher_->on_written(outcome->effect);
+  flusher_->reply_when_admitted(std::make_unique<WriteReply>(sink_, req, outcome->written));
+}
 
-void FuseAdapter::do_release(fuse_req_t req, const fuse_file_info& info) {
-  const std::unique_ptr<ReadAhead> owned{std::bit_cast<ReadAhead*>(info.fh)};
+void FuseAdapter::do_flush(fuse_req_t req) const {
+  if (flusher_ != nullptr && flusher_->has_failed()) {
+    sink_.err(req, to_errno(ErrorCode::kDeviceIo));
+    return;
+  }
   sink_.err(req, 0);
 }
 
-void FuseAdapter::do_fsync(fuse_req_t req) const {
-  // dirty データが存在しないため何もせず成功を返す (F-01)。EROFS を返すと
-  // rsync 等が不要な失敗を報告する
+void FuseAdapter::do_release(fuse_req_t req, Ino ino, const fuse_file_info& info) {
+  const std::unique_ptr<ReadAhead> owned{std::bit_cast<ReadAhead*>(info.fh)};
+  if (namespaces_ != nullptr && namespaces_->release(ino)) {
+    flusher_->on_edited(ino);
+  }
+  sink_.err(req, 0);
+}
+
+bool FuseAdapter::is_openable(fuse_req_t req, Ino ino) {
+  if (namespaces_ == nullptr) {
+    return find_or_reply(req, fs_.acquire_snapshot(), ino) != nullptr;
+  }
+  const Result<void> opened = namespaces_->open(ino);
+  const Error* unopened = opened.error_if_failed();
+  if (unopened != nullptr) {
+    sink_.err(req, to_errno(unopened->code));
+    return false;
+  }
+  return true;
+}
+
+bool FuseAdapter::reply_if_not_writable(fuse_req_t req) {
+  if (namespaces_ == nullptr) {
+    reply_readonly(req);
+    return true;
+  }
+  if (reply_if_change_refused(req)) {
+    return true;
+  }
+  prepare_for_change();
+  return false;
+}
+
+// 書き出せない変更を、メモリに載せる前に断る
+bool FuseAdapter::reply_if_change_refused(fuse_req_t req) {
+  if (reply_if_medium_changed(req)) {
+    return true;
+  }
+  if (!flusher_->refuses_changes()) {
+    return false;
+  }
+  sink_.err(req, to_errno(ErrorCode::kDeviceIo));
+  return true;
+}
+
+void FuseAdapter::set_journal(Journal* journal) noexcept { journal_ = journal; }
+
+// ファイルを変更する操作の前に呼ぶ。識別鍵の無いディスクでは、記録を終えるまで待つ
+void FuseAdapter::prepare_for_change() const {
+  if (journal_ != nullptr) {
+    journal_->prepare_for_change();
+  }
+}
+
+// 変更する操作の失敗を返す。空きが足りないなら、書き出しのスレッドに知らせる。
+void FuseAdapter::reply_error(fuse_req_t req, const Error& error) {
+  if (error.code == ErrorCode::kNoSpace) {
+    flusher_->on_refused();
+  }
+  sink_.err(req, to_errno(error.code));
+}
+
+void FuseAdapter::reply_entry(fuse_req_t req, const Result<InodeAttr>& result, Ino parent) {
+  const InodeAttr* attr = result.value_or_null();
+  if (attr == nullptr) {
+    reply_error(req, *result.error_if_failed());
+    return;
+  }
+  flusher_->on_edited(parent);
+  sink_.entry(req, to_entry_param(*attr));
+}
+
+void FuseAdapter::reply_done(fuse_req_t req, const Result<void>& result, Ino parent,
+                             Ino new_parent) {
+  const Error* refused = result.error_if_failed();
+  if (refused != nullptr) {
+    reply_error(req, *refused);
+    return;
+  }
+  flusher_->on_edited(parent);
+  flusher_->on_edited(new_parent);
+  sink_.err(req, 0);
+}
+
+void FuseAdapter::do_create(fuse_req_t req, Ino parent, std::string_view name, mode_t mode,
+                            fuse_file_info& info, const Caller& caller) {
+  if (reply_if_not_writable(req)) {
+    return;
+  }
+  const Result<InodeAttr> result = namespaces_->create(
+      parent, name,
+      NewOwner{.mode = mode, .uid = caller.uid, .gid = caller.gid, .umask = caller.umask});
+  const InodeAttr* attr = result.value_or_null();
+  if (attr == nullptr) {
+    reply_error(req, *result.error_if_failed());
+    return;
+  }
+  flusher_->on_edited(parent);
+  info.keep_cache = 1;
+  std::unique_ptr<ReadAhead> ahead = std::make_unique<ReadAhead>();
+  info.fh = std::bit_cast<std::uint64_t>(ahead.get());
+  if (sink_.create(req, to_entry_param(*attr), info) == 0) {
+    [[maybe_unused]] const ReadAhead* released = ahead.release();
+    return;
+  }
+  info.fh = 0;
+  static_cast<void>(namespaces_->release(attr->ino));
+}
+
+void FuseAdapter::do_mknod(fuse_req_t req, Ino parent, std::string_view name, mode_t mode,
+                           const Caller& caller) {
+  if (!S_ISREG(mode)) {
+    reply_readonly(req);
+    return;
+  }
+  if (reply_if_not_writable(req)) {
+    return;
+  }
+  reply_entry(
+      req,
+      namespaces_->make_file(
+          parent, name,
+          NewOwner{.mode = mode, .uid = caller.uid, .gid = caller.gid, .umask = caller.umask}),
+      parent);
+}
+
+void FuseAdapter::do_mkdir(fuse_req_t req, Ino parent, std::string_view name, mode_t mode,
+                           const Caller& caller) {
+  if (reply_if_not_writable(req)) {
+    return;
+  }
+  reply_entry(
+      req,
+      namespaces_->make_directory(
+          parent, name,
+          NewOwner{.mode = mode, .uid = caller.uid, .gid = caller.gid, .umask = caller.umask}),
+      parent);
+}
+
+void FuseAdapter::do_symlink(fuse_req_t req, std::string_view target, Ino parent,
+                             std::string_view name, const Caller& caller) {
+  if (reply_if_not_writable(req)) {
+    return;
+  }
+  reply_entry(req,
+              namespaces_->make_symlink(parent, name, target,
+                                        NewOwner{.mode = 0, .uid = caller.uid, .gid = caller.gid}),
+              parent);
+}
+
+void FuseAdapter::do_link(fuse_req_t req, Ino ino, Ino parent, std::string_view name) {
+  if (reply_if_not_writable(req)) {
+    return;
+  }
+  reply_entry(req, namespaces_->link(ino, parent, name), parent);
+}
+
+void FuseAdapter::do_unlink(fuse_req_t req, Ino parent, std::string_view name) {
+  if (reply_if_not_writable(req)) {
+    return;
+  }
+  reply_done(req, namespaces_->unlink(parent, name), parent, parent);
+}
+
+void FuseAdapter::do_rmdir(fuse_req_t req, Ino parent, std::string_view name) {
+  if (reply_if_not_writable(req)) {
+    return;
+  }
+  reply_done(req, namespaces_->remove_directory(parent, name), parent, parent);
+}
+
+void FuseAdapter::do_rename(fuse_req_t req, Ino parent, std::string_view name, Ino new_parent,
+                            std::string_view new_name, unsigned int flags) {
+  if (reply_if_not_writable(req)) {
+    return;
+  }
+  if ((flags & ~unsigned{RENAME_NOREPLACE}) != 0) {
+    sink_.err(req, EINVAL);
+    return;
+  }
+  const RenameMode mode = flags == 0 ? RenameMode::kReplace : RenameMode::kNoReplace;
+  reply_done(req, namespaces_->rename(parent, name, new_parent, new_name, mode), parent,
+             new_parent);
+}
+
+void FuseAdapter::do_fsync(fuse_req_t req, Ino /*ino*/) const {
+  if (flusher_ == nullptr) {
+    sink_.err(req, 0);
+    return;
+  }
+  if (flusher_->has_failed()) {
+    sink_.err(req, to_errno(ErrorCode::kDeviceIo));
+    return;
+  }
+  if (journal_ != nullptr) {
+    journal_->sync();
+  }
+  sink_.err(req, 0);
+}
+
+void FuseAdapter::do_setattr(fuse_req_t req, Ino ino, const struct stat& attr, int to_set) {
+  if (editor_ == nullptr) {
+    reply_readonly(req);
+    return;
+  }
+  if (reply_if_change_refused(req)) {
+    return;
+  }
+  if ((to_set & FUSE_SET_ATTR_SIZE) != 0 && attr.st_size < 0) {
+    sink_.err(req, EINVAL);
+    return;
+  }
+  prepare_for_change();
+  const FileTime now =
+      std::chrono::floor<std::chrono::microseconds>(std::chrono::system_clock::now());
+  const Result<InodeAttr> result = editor_->set_attributes(ino, attr_change_of(attr, to_set, now));
+  const InodeAttr* changed = result.value_or_null();
+  if (changed == nullptr) {
+    reply_error(req, *result.error_if_failed());
+    return;
+  }
+  flusher_->on_edited(ino);
+  auto reply = std::make_unique<AttrReply>(sink_, req, to_stat(*changed), opts_.attr_timeout_sec);
+  if ((to_set & FUSE_SET_ATTR_SIZE) == 0) {
+    reply->complete();
+    return;
+  }
+  flusher_->reply_to_edit(ino, std::move(reply));
+}
+
+void FuseAdapter::do_fallocate(fuse_req_t req, Ino ino, int mode, off_t offset, off_t length) {
+  if (editor_ == nullptr) {
+    reply_readonly(req);
+    return;
+  }
+  if (reply_if_change_refused(req)) {
+    return;
+  }
+  if (offset < 0 || length <= 0) {
+    sink_.err(req, EINVAL);
+    return;
+  }
+  prepare_for_change();
+  const Result<void> result =
+      editor_->allocate(ino, fallocate_mode_of(mode), static_cast<std::uint64_t>(offset),
+                        static_cast<std::uint64_t>(length));
+  const Error* refused = result.error_if_failed();
+  if (refused != nullptr) {
+    reply_error(req, *refused);
+    return;
+  }
+  flusher_->on_edited(ino);
+  flusher_->reply_to_edit(ino, std::make_unique<ErrnoReply>(sink_, req));
+}
+
+void FuseAdapter::do_setxattr(fuse_req_t req, Ino ino, std::string_view name,
+                              std::span<const std::byte> value, int flags) {
+  if (xattr_editor_ == nullptr) {
+    reply_readonly(req);
+    return;
+  }
+  if (reply_if_change_refused(req)) {
+    return;
+  }
+  XattrSetMode mode = XattrSetMode::kAny;
+  if ((flags & XATTR_CREATE) != 0) {
+    mode = XattrSetMode::kCreate;
+  } else if ((flags & XATTR_REPLACE) != 0) {
+    mode = XattrSetMode::kReplace;
+  }
+  prepare_for_change();
+  reply_xattr_edit(req, ino, xattr_editor_->set(ino, name, value, mode));
+}
+
+void FuseAdapter::do_removexattr(fuse_req_t req, Ino ino, std::string_view name) {
+  if (xattr_editor_ == nullptr) {
+    reply_readonly(req);
+    return;
+  }
+  if (reply_if_change_refused(req)) {
+    return;
+  }
+  prepare_for_change();
+  reply_xattr_edit(req, ino, xattr_editor_->remove(ino, name));
+}
+
+void FuseAdapter::reply_xattr_edit(fuse_req_t req, Ino ino, const Result<void>& result) {
+  const Error* refused = result.error_if_failed();
+  if (refused != nullptr) {
+    reply_error(req, *refused);
+    return;
+  }
+  flusher_->on_edited(ino);
   sink_.err(req, 0);
 }
 
@@ -514,4 +933,4 @@ void FuseAdapter::reply_readonly(fuse_req_t req) const {
   sink_.err(req, to_errno(ErrorCode::kReadOnly));
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

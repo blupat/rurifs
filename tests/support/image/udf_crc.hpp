@@ -8,14 +8,14 @@
 //
 // 独立性を実装レベルでも保つため、`src/udf/` がテーブル参照で計算するのに対し、
 // こちらはビット単位で計算する。両者が一致すれば、片方の写し間違いは検出できる。
-#ifndef BLURAYFS_TESTS_SUPPORT_IMAGE_UDF_CRC_HPP
-#define BLURAYFS_TESTS_SUPPORT_IMAGE_UDF_CRC_HPP
+#ifndef RURIFS_TESTS_SUPPORT_IMAGE_UDF_CRC_HPP
+#define RURIFS_TESTS_SUPPORT_IMAGE_UDF_CRC_HPP
 
 #include <cstddef>
 #include <cstdint>
 #include <span>
 
-namespace blurayfs::image {
+namespace rurifs::image {
 
 // Descriptor Tag の大きさ (バイト)。
 inline constexpr std::size_t kTagSize = 16;
@@ -35,6 +35,6 @@ inline constexpr std::size_t kTagChecksumOffset = 4;
 // tag: 先頭 16 バイトがタグである領域。16 バイト未満で呼んではならない
 [[nodiscard]] std::uint8_t tag_checksum(std::span<const std::byte> tag);
 
-}  // namespace blurayfs::image
+}  // namespace rurifs::image
 
-#endif  // BLURAYFS_TESTS_SUPPORT_IMAGE_UDF_CRC_HPP
+#endif  // RURIFS_TESTS_SUPPORT_IMAGE_UDF_CRC_HPP

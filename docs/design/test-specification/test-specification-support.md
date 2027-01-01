@@ -68,7 +68,7 @@
 | TU-22-43 | `corrupt_header_checksum = true` の同関数 | 同上 | ヘッダチェックサムだけが一致しなくなる |
 | TU-22-44 | `encode_device_specification_attribute()` | 生成物を解析する | Attribute Type が 12、major / minor が指定値になる |
 | TU-22-45 | `encode_file_times_attribute()` | 生成物を解析する | Attribute Type が 5、File Time Existence と時刻列が入る |
-| TU-22-46 | `encode_blurayfs_xattr_attribute()` | 生成物を解析する | 名前長・値長・名前・値がこの順に並び、ヘッダチェックサムが正しい |
+| TU-22-46 | `encode_rurifs_xattr_attribute()` | 生成物を解析する | 名前長・値長・名前・値がこの順に並び、ヘッダチェックサムが正しい |
 | TU-22-47 | `encode_generic_extended_attribute()` に 4 の倍数でない長さのペイロード | 生成物を解析する | Attribute Length が 4 の倍数へ切り上げられ、末尾がゼロで埋まる |
 | TU-22-48 | `encode_application_use_attribute()` | 生成物を解析する | Attribute Type が 65536、ヘッダチェックサムが正しい |
 | TU-22-51 | `encode_timestamp()` に `TypeAndTimezone` を与える | 生成物を解析する | 先頭 2 バイトが与えた値になり、既定では Type 1・TimeZone 0（`0x1000`）になる |
@@ -87,6 +87,19 @@
 | TU-22-75 | `with_character_device()` に major・minor を指定 | `build()` を呼ぶ | ルートの中身に `CHARDEV` の FID が足され、その File Entry の File Type が 7 で、Device Specification の属性が指定した major・minor を持つ |
 | TU-22-76 | `with_large_tree()` に 0 でない `file_content_size` を指定 | `build()` を呼ぶ | 末端のファイルの File Entry が Partition Reference Number 0 を指す long_ad を持ち、その位置に中身がある |
 | TU-22-77 | `with_second_partition(1)` を指定 | `build()` を呼ぶ | 既定の Partition Descriptor の Access Type が 4 で LBA 700 の手前で終わり、Partition Number 1・Access Type 1・LBA 700 から始まる Partition Descriptor があり、LVD の最後の Partition Map が Partition Number 1 を指す Type 1 である |
+| TU-22-78 | `with_partition_access_type(4)` を指定 | `build()` を呼ぶ | 1 つ目の Partition Descriptor の Access Type が 4 |
+| TU-22-79 | `with_unallocated_space(2048, 4096)` を指定 | `build()` を呼ぶ | 1 つ目の Partition Descriptor の Partition Contents Use の 0 バイト目の short_ad の長さが 2048、8 バイト目が 4096 |
+| TU-22-80 | `with_domain_flags(1, 2)` を指定 | `build()` を呼ぶ | LVD の Domain Identifier の Identifier Suffix の 3 バイト目が 1、FSD のものが 2 |
+| TU-22-81 | `with_space_bitmaps()` を指定 | `build()` を呼ぶ | 1 つ目の Partition Descriptor の Partition Contents Use の 8 バイト目の short_ad が、Space Bitmap Descriptor を置いた位置と長さを指し、Metadata Partition Map の Metadata Bitmap File の位置に、Space Bitmap Descriptor を中身に持つ File Entry がある |
+| TU-22-82 | `FileEntryParams::unique_id` を指定しない、Tag Location が 5 | `build_file_entry()` と `build_extended_file_entry()` を呼ぶ | UniqueID の欄が 21（16 + Tag Location） |
+| TU-22-83 | `FileEntryParams::unique_id` に 77 を指定 | 同上 | UniqueID の欄が 77 |
+| TU-22-84 | 既定の `ImageBuilder` | `build()` を呼ぶ | LVID の Next UniqueID が 2^32 + 16（どの `16 + Tag Location` よりも大きい） |
+| TU-22-85 | `with_next_unique_id(17)` を指定 | `build()` を呼ぶ | LVID の Next UniqueID が 17 |
+| TU-22-86 | `FileSetParams` に System Stream Directory ICB の位置（ブロック 7、Partition Reference Number 1）を指定 | `build_file_set_descriptor()` を呼ぶ | System Stream Directory ICB の `long_ad` が長さ 2048 でその位置を指す |
+| TU-22-87 | `FileSetParams` に System Stream Directory ICB を指定しない | `build_file_set_descriptor()` を呼ぶ | System Stream Directory ICB の `long_ad` がすべてゼロ |
+| TU-22-88 | `FileIdentifierParams::icb_unique_id` に 0x12345678 を指定 | `build_file_identifier()` を呼ぶ | ICB の `long_ad` の Implementation Use の後ろ 4 バイトが、その値のリトルエンディアン |
+| TU-22-89 | 既定のイメージと、`with_space_bitmaps()` を指定したイメージ | `build()` を呼ぶ | Metadata Partition Map の Duplicate Metadata Flag が、既定では 1、`with_space_bitmaps()` では 0 |
+| TU-22-90 | `with_regular_file_content()` に 1,000 バイトの内容を指定 | `build()` を呼ぶ | `FILE.TXT` の File Entry の Information Length と embedded data が、指定した内容になる |
 
 > **番号 TU-22-33〜36 / TU-22-49 / TU-22-50 は欠番とし、再利用しない。**生成器から Sparing Table を
 > 書き出す機能を削除した（A-24）。TU-22-32 は Sparable Partition Map を識別子だけで置く形に書き換えた。

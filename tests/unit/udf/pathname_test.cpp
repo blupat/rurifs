@@ -1,17 +1,20 @@
-#include "blurayfs/udf/pathname.hpp"
+#include "rurifs/udf/pathname.hpp"
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/udf/byte_reader.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/udf/byte_reader.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 std::vector<std::byte> component(std::uint8_t type, const std::vector<std::byte>& id) {
@@ -202,6 +205,59 @@ TEST(PathnameTest, TreatsACompressionId254ComponentAsAnEmptyElement) {
   EXPECT_EQ(*result.value_or_null(), "usr/bin");
 }
 
+// TU-48-19
+TEST(PathnameTest, EncodesAPathThatDecodesToTheSamePath) {
+  const std::array<std::pair<std::string_view, std::string_view>, 3> cases{{
+      {"/a/../b", "/a/../b"},
+      {"a/./b", "a/./b"},
+      {"a//b/", "a/b"},
+  }};
+  for (const auto& [path, expected] : cases) {
+    const Result<std::vector<std::byte>> encoded = encode_pathname(path);
+    const std::vector<std::byte>* raw = encoded.value_or_null();
+    ASSERT_NE(raw, nullptr) << path;
+    const Result<std::string> decoded = decode_pathname(*raw);
+    ASSERT_NE(decoded.value_or_null(), nullptr) << path;
+    EXPECT_EQ(*decoded.value_or_null(), expected) << path;
+  }
+}
+
+// TU-48-20
+TEST(PathnameTest, RejectsAComponentLongerThan255Bytes) {
+  const std::string name(255, 'a');
+
+  const Result<std::vector<std::byte>> result = encode_pathname(name);
+
+  ASSERT_NE(result.error_if_failed(), nullptr);
+  EXPECT_EQ(result.error_if_failed()->code, ErrorCode::kNameTooLong);
+}
+
+// TU-48-21
+TEST(PathnameTest, RejectsAnEmptyPath) {
+  const Result<std::vector<std::byte>> result = encode_pathname("");
+
+  ASSERT_NE(result.error_if_failed(), nullptr);
+  EXPECT_EQ(result.error_if_failed()->code, ErrorCode::kInvalidOption);
+}
+
+// TU-48-22
+TEST(PathnameTest, RejectsAComponentThatIsNotUtf8) {
+  const Result<std::vector<std::byte>> result = encode_pathname("a/\xff");
+
+  ASSERT_NE(result.error_if_failed(), nullptr);
+  EXPECT_EQ(result.error_if_failed()->code, ErrorCode::kInvalidOption);
+}
+
+// TU-48-23
+TEST(PathnameTest, EncodesAWideComponentWithCompressionId16) {
+  const Result<std::vector<std::byte>> result = encode_pathname("\u3042");
+
+  const std::vector<std::byte>* raw = result.value_or_null();
+  ASSERT_NE(raw, nullptr);
+  ASSERT_GE(raw->size(), 5U);
+  EXPECT_EQ((*raw)[4], std::byte{16});
+}
+
 // TU-48-17
 TEST(PathnameTest, RejectsAComponentIdentifierWithAnUnsupportedCompressionId) {
   const std::vector<std::byte> raw = component(5, {std::byte{3}, std::byte{'a'}});
@@ -246,4 +302,4 @@ TEST(PathnameTest, RejectsAHeaderWithoutTheFileVersion) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -1,16 +1,16 @@
-# 機能設計書: `blurayfs-dump` の出力仕様
+# 機能設計書: `rurifs-dump` の出力仕様
 
 本書は [functional-design.md](../functional-design.md) のサブドキュメントであり、
-デバッグ用 CLI **`blurayfs-dump`** の出力仕様（CLI オプション・終了ステータス・
+デバッグ用 CLI **`rurifs-dump`** の出力仕様（CLI オプション・終了ステータス・
 テキスト出力の体裁・JSON 出力スキーマ）を定める。
 
 親文書との境界は次のとおり:
 
-- **本書に書く**: 利用者・スクリプトから見える`blurayfs-dump`の外部仕様。
+- **本書に書く**: 利用者・スクリプトから見える`rurifs-dump`の外部仕様。
   CLI オプション、終了ステータス、テキスト出力の体裁、JSON 出力スキーマ
-- **親文書に残す**: `blurayfs` 本体の設計が依存する記述。レイヤー構成の制約 (F-11)
+- **親文書に残す**: `rurifs` 本体の設計が依存する記述。レイヤー構成の制約 (F-11)
 - **[functional-design-dump.md](functional-design-dump.md)に残す**:
-  `blurayfs-dump`のクラス設計（コンポーネント設計・主要フロー）。
+  `rurifs-dump`のクラス設計（コンポーネント設計・主要フロー）。
   本書はそれらが生成する出力の見え方だけを定める
 
 ---
@@ -20,24 +20,26 @@
 ### CLI
 
 ```
-blurayfs-dump [--format=text|json] [--section=<name>] [--path=<path>] [--session=<n>]
-              [--hexdump --lba=<n> [--count=<n>] [--annotate]] <device|image>
-blurayfs-dump -h | --help | -V | --version
+rurifs-dump [--format=text|json] [--section=<name>] [--path=<path>] [--session=<n>]
+              [--hexdump --lba=<n> [--count=<n>] [--annotate]] <device>
+rurifs-dump [--format=text|json] --journal=<ディレクトリ>
+rurifs-dump -h | --help | -V | --version
 ```
 
 | オプション | 既定値 | 意味 |
 |-----------|--------|------|
 | `--format=<text\|json>` | `text` | 出力形式 (F-11) |
-| `--section=<name>` | `summary` | `vrs` / `anchor` / `vds` / `partition` / `fileset` / `tree` / `xattr` / `summary` |
+| `--section=<name>` | `summary` | `vrs` / `anchor` / `vds` / `partition` / `fileset` / `tree` / `xattr` / `capacity` / `summary` |
 | `--path=<path>` | — | `--section=xattr` / `tree` の対象をファイル 1 件に絞る |
-| `--session=<n>` | — | 読むセッションの番号（1〜65535）。オープンでもクローズドでも読む。省略すると `blurayfs` のマウントと同じ規則でセッションを選ぶ (F-02) |
+| `--session=<n>` | — | 読むセッションの番号（1〜65535）。オープンでもクローズドでも読む。省略すると `rurifs` のマウントと同じ規則でセッションを選ぶ (F-02) |
+| `--journal=<ディレクトリ>` | — | ホスト側ジャーナルのディレクトリ（識別鍵の名前のディレクトリか、`.rejected-` のディレクトリ）のレコードの一覧を出す（F-30）。ディスクを開かず、`<device>` を取らない。`--format` のほかのオプションと併せると弾く |
 | `--hexdump` | 無効 | 生セクタの 16 進ダンプモード |
 | `--lba=<n>` | — | `--hexdump` の開始 LBA |
 | `--count=<n>` | `1` | `--hexdump` の論理ブロック数 |
 | `--annotate` | 無効 | `--hexdump` で、各ブロックの descriptor をフィールドごとに、Raw データと名前・解釈した値を並べて出す (F-11) |
-| `--no-exclusive` | 無効 | 実デバイスに対して `O_EXCL` を用いない(blurayfs でマウント中のディスクを別ターミナルから観察する用途。競合の危険を `--help` に明記する) |
+| `--no-exclusive` | 無効 | 実デバイスに対して `O_EXCL` を用いない(rurifs でマウント中のディスクを別ターミナルから観察する用途。`--help` に、排他で開かないことを書く) |
 | `-h` / `--help` | — | 使用法を stdout へ書いて終了する (F-34) |
-| `-V` / `--version` | — | `blurayfs-dump <版>` を stdout へ書いて終了する (F-34)。`--help` と両方あれば `--help` を出す |
+| `-V` / `--version` | — | `rurifs-dump <版>` を stdout へ書いて終了する (F-34)。`--help` と両方あれば `--help` を出す |
 
 **終了ステータス**: 0 = 全区間の解析に成功（`-h`/`--help`・`-V`/`--version` で表示して終えた場合も 0） / 1 = 起動失敗 / **3 = 解析を完走したが失敗した descriptor がある**
 (F-11 の「解析に失敗した descriptor があっても処理を継続し、失敗箇所を出力に含める」を
@@ -45,7 +47,7 @@ blurayfs-dump -h | --help | -V | --version
 
 > **M2-c 時点の実装**:
 > - `--section` が受け付けるのは `vrs` / `anchor` / `vds` / `partition` / `fileset` /
->   `tree` / `xattr` / `summary` の 8 つ。拒否される綴りは無い
+>   `tree` / `xattr` / `capacity` / `summary` の 9 つ。拒否される綴りは無い
 > - `--path` は `--section=xattr` / `tree` にだけ付けられる。他の区間に付けると
 >   `--path requires --section=xattr or --section=tree` を添えて弾く。
 >   黙って無視すると、利用者は 1 件に絞れたと思い込んだまま全体の出力を読むことになる
@@ -69,35 +71,40 @@ blurayfs-dump -h | --help | -V | --version
 `--section=summary`(既定)の出力例:
 
 ```
-Target      : /dev/sr0 (device)
+Target      : /dev/sr0
 Media       : BD-RE, blocks=12219392
 Disc status : finalized
 Format      : supported
 Session     : 1 (start=0)
+Recorded    : lra=unknown  recorded_end=12219392
 
 [Volume Recognition Sequence]
-  BEA01 @ 16   NSR03 @ 17   TEA01 @ 18            -> ECMA-167 3rd edition structures present
+  BEA01 @ 16
+  NSR03 @ 17
+  TEA01 @ 18
 
 [Anchor Volume Descriptor Pointer]
-  found @ 256        main VDS: 32 blocks @ 288
-  found @ 12219391   reserve VDS: 32 blocks @ 320
+  found @ 256  main VDS: 32768 bytes @ 32  reserve VDS: 32768 bytes @ 12219360
+  found @ 12219135  main VDS: 32768 bytes @ 32  reserve VDS: 32768 bytes @ 12219360
+  found @ 12219391  main VDS: 32768 bytes @ 32  reserve VDS: 32768 bytes @ 12219360
 
 [Volume Descriptor Sequence]
-  Primary Volume Descriptor        vol="BACKUP_2024"  volset=4f2a...c19b
-  Logical Volume Descriptor        lvid @ 352 (32 blocks)  block size=2048  domain="*OSTA UDF Compliant" (2.50)
-  Partition Descriptor             ref=0  start=384  length=12218880
-  Logical Volume Integrity Desc.   type=close  files=10432  dirs=311  count=17
+  Primary Volume Descriptor        vol="BACKUP_2024"  volset=4f2a...c19b  impl="*rurifs"
+  Logical Volume Descriptor        lvol="BACKUP"  fileset=(1, 0)
+  Partition #0                     kind=physical  start=288  blocks=12218816  free=11000000
+  Partition #1                     kind=metadata  start=288  blocks=12218816  free=0
+  Logical Volume Integrity Desc.   type=close  files=10432  dirs=311  next_unique_id=10760
 
 [Partition Maps]
-  #0  Type 1  Physical           partition=0
-  #1  Type 2  *UDF Metadata Partition
-        metadata file      ICB @ (1, 32)     alignment unit=32 blocks
-        metadata mirror    ICB @ (1, 64)
-        metadata bitmap    ICB @ (1, 96)
-        duplicate flag=1
+  Partition #0                     kind=physical  start=288  blocks=12218816  free=11000000
+  Partition #1                     kind=metadata  start=288  blocks=12218816  free=0
+        metadata file      ICB @ (0, 768)  allocation unit=32 blocks  alignment unit=32 blocks
+        metadata mirror    ICB @ (0, 12218784)
+        metadata bitmap    ICB @ (0, 769)
+        duplicate flag=0
 
 [File Set Descriptor]
-  @ (1, 0)   root directory ICB @ (1, 128)
+  @ (1, 0)   root directory ICB @ (1, 1)
   fileset="BACKUP"  lvol="BACKUP"  number=0
 ```
 
@@ -107,7 +114,7 @@ Session     : 1 (start=0)
 判定しなかった場合（媒体を識別できなかった場合、VRS を読み終えられなかった場合、AVDP より後の段階でボリュームを読めなかった場合）は行ごと出さない。
 `summary` 以外の区間でも、対応外と判定した場合は区間の出力の前に同じ `Format` 行を出し、対応内のときは出さない。
 行が無いのは対応内か判定しなかった場合であり、判定しなかった理由は `[Parse failures]` に出る。
-対応外と判定すると `fileset` / `tree` / `xattr` の区間は読まず、`blurayfs-dump` はログを出さないため、ここに出さなければ読まなかった理由が利用者に届かない。
+対応外と判定すると `fileset` / `tree` / `xattr` / `capacity` の区間は読まず、`rurifs-dump` はログを出さないため、ここに出さなければ読まなかった理由が利用者に届かない。
 
 `Media` 行と `Disc status` 行は、ボリュームを読めたかによらず、媒体を識別できれば出す。
 媒体を識別できなかった場合は `Media       : (not read)` と書き、`Disc status` 行は出さない。
@@ -155,21 +162,34 @@ VRS・AVDP・VDS・Partition Map・File Set Descriptor の各見出しは、そ�
 | エクステント数 | 2 個以上のときのみ表示 | `extents=<n>` |
 | 所有者・アクセス権 | **ディスク上の生の値**。マウントオプションを適用する前の値である (F-21) | `100644 1000:1000`。種別ビット (`S_IFMT`) を含む 6 桁の 8 進表記。未設定 (`0xFFFFFFFF`) は `-:-` |
 
+`--section=capacity` の出力例（BD-R）:
+
+```
+[Capacity]
+  Unrecoverable : 1048576 bytes
+  Padding       : 262144 bytes
+  Extents/file  : avg 1.50, max 3 (4 files)
+```
+
+BD-R 以外の媒体では `  (BD-R only)` の 1 行だけを出す。BD-R で読めなかったときは `  (not read)` の 1 行だけを出す。BD-RE は削除・縮小・`PUNCH_HOLE` で空きが戻るため、求めない。
+
+`Unrecoverable` は、記録済みなのにどのファイルも指さない領域（書き換え前・縮小・`O_TRUNC`・`PUNCH_HOLE` で外れた領域など）の合計で、回収できない。`Padding` は、ECC ブロックの一部だけが使われているときの、使われていない残りの合計である。求め方は [functional-design-dump.md](functional-design-dump.md)「compute_capacity」にある。
+
 `--section=xattr` の出力例:
 
 ```
 [Extended Attributes]
-  /BDMV/index.bdmv  ino=137  file
+  /BDMV/index.bdmv  ino=137  regular
   raw (2):
-    type=2048  subtype=1  len=64  space=embedded  id="*blurayfs Linux XATTR"  payload=44 bytes
+    type=2048  subtype=1  len=64  space=embedded  id="*rurifs Linux XATTR"  payload=44 bytes
     type=12  subtype=1  len=32  space=icb  id=-  payload=8 bytes
   mapped (1):
     user.comment  11 bytes  68656c6c6f2c20776f726c64
-  /BDMV/STREAM/00000.m2ts  ino=153  file
+  /BDMV/STREAM/00000.m2ts  ino=153  regular
   raw (1):
     type=2048  subtype=1  len=48  space=embedded  id="*UDF DVD CGMS Info"  payload=4 bytes
   mapped (1):
-    user.udf.dvd_cgms_info  4 bytes  00000000  read-only
+    user.udf.dvd_cgms_info  4 bytes  read-only  00000000
 
 2 of 10432 files carry extended attributes
 ```
@@ -234,10 +254,8 @@ LBA 257 の 16 進の行は先頭の 2 行だけを載せた。実際は 1 ブ�
 **出力先が TTY のときのみ ANSI エスケープを用いる**(パイプ・リダイレクト時は無効化する。
 `--format=json` では常に無効)。
 
-- 緑: 検証に成功した descriptor・正常なエントリ
-- 黄: WARNING(未知の Implementation Use EA、デバイス番号欠落、未対応 File Type)
-- 赤: ERROR(Tag Checksum / CRC 不一致、読み込み失敗)
-- 灰: 補足情報(LBA、エクステント数)
+- 緑: 見出し
+- 赤: 失敗（対応外の判定、解析に失敗した箇所）
 
 `NO_COLOR` 環境変数が設定されている場合は色付けを行わない。
 
@@ -250,14 +268,14 @@ LBA 257 の 16 進の行は先頭の 2 行だけを載せた。実際は 1 ブ�
 
 ## ファイル構造
 
-本節は `blurayfs-dump --format=json` の出力スキーマを定義する (F-11)。
+本節は `rurifs-dump --format=json` の出力スキーマを定義する (F-11)。
 
 ### JSON 出力スキーマ
 
 ```json
 {
-  "schema_version": 4,
-  "source": { "kind": "device", "path": "/dev/sr0" },
+  "schema_version": 5,
+  "source": { "path": "/dev/sr0" },
   "media": {
     "type": "BD-RE",
     "total_blocks": 12219392,
@@ -276,7 +294,7 @@ LBA 257 の 16 進の行は先頭の 2 行だけを載せた。実際は 1 ブ�
   "primary_volume_descriptor": {
     "volume_identifier": "BACKUP_2024",
     "volume_set_identifier_hex": "4f2a...c19b",
-    "implementation_id": "*blurayfs",
+    "implementation_id": "*rurifs",
     "logical_volume_identifier": "BACKUP",
     "file_set_location": { "partition": 0, "block": 0 },
     "logical_volume_integrity": {
@@ -299,6 +317,7 @@ LBA 257 の 16 進の行は先頭の 2 行だけを載せた。実際は 1 ブ�
       "metadata_file_icb":   { "partition": 1, "block": 32 },
       "metadata_mirror_icb": { "partition": 1, "block": 64 },
       "metadata_bitmap_icb": { "partition": 1, "block": 96 },
+      "allocation_unit_size": 32,
       "alignment_unit_size": 32,
       "duplicate_flag": true }
   ],
@@ -354,13 +373,20 @@ LBA 257 の 16 進の行は先頭の 2 行だけを載せた。実際は 1 ブ�
     ]
   },
   "files_referencing_unrecorded": 0,
+  "capacity": {
+    "unrecoverable_bytes": 1048576,
+    "padding_bytes": 262144,
+    "files": 4,
+    "extents": 6,
+    "extents_max": 3
+  },
   "xattr": {
     "scanned_files": 10432,
     "targets": [
       { "path": "/BDMV/index.bdmv", "ino": 137, "kind": "regular",
         "raw": [
           { "type": 2048, "subtype": 1, "length": 64, "space": "embedded",
-            "identifier": "*blurayfs Linux XATTR",
+            "identifier": "*rurifs Linux XATTR",
             "payload_length": 44, "payload_hex": "08000000..." },
           { "type": 12, "subtype": 1, "length": 32, "space": "icb",
             "identifier": null,
@@ -371,11 +397,6 @@ LBA 257 の 16 進の行は先頭の 2 行だけを載せた。実際は 1 ブ�
             "value_hex": "68656c6c6f2c20776f726c64", "read_only": false }
         ] }
     ]
-  },
-  "attr_policy": {
-    "fallback_uid": 1000, "fallback_gid": 1000,
-    "force_uid": null, "force_gid": null,
-    "file_mask": "0000", "dir_mask": "0000"
   },
   "recorded_range": {
     "lra": 2097151,
@@ -407,16 +428,16 @@ LBA 257 の 16 進の行は先頭の 2 行だけを載せた。実際は 1 ブ�
 }
 ```
 
-> **M2-c 時点の実装**: `attr_policy` を除くすべてのキーを出力する。
-> `attr_policy` はマウントオプションを解釈する M3 で追加する。
+> **キーを出す条件**:
 > `xattr` は `--section=xattr` のときだけ出す。読めなかった場合は `null` とする。
+> `capacity` は `--section=capacity` のときだけ出す（`summary` を含む他の区間では出さない）。BD-R 以外の媒体と、読めなかった場合は `null` とする。`files` は実データのエクステントを持つ通常ファイルの数、`extents` はそのエクステントの合計、`extents_max` は 1 ファイルあたりの最大である。平均値は `extents ÷ files` で求める（JSON writer が小数を書かないため、割る前の値を出す）。テキストは平均値を小数点以下 2 桁で出し、ファイルが 0 件なら 0.00 とする。
 > `format_support` はすべての区間で出し、判定しなかった場合（テキスト出力の `Format` 行と同じ）は
 > `null` とする（F-04）。
 > `session` は `--section=summary` のときだけ出し、値を得られなかった場合は `null` とする（値の意味は下の箇条）。
 > `recorded_range` は `--section=summary` のときだけ、トップレベルの `files_referencing_unrecorded` は `--section=tree` のときだけ出す（値の意味は下の箇条）。
-> `statistics` の `metadata_extent_bytes` / `chunk_bytes` / `transfer_bytes` は、ツリーを歩く `--section=tree` / `xattr` のときだけ値を持ち、
+> `statistics` の `metadata_extent_bytes` / `chunk_bytes` / `transfer_bytes` は、ツリーを歩く `--section=tree` / `xattr` / `capacity` のときだけ値を持ち、
 > それ以外の区間では 0 になる。メタデータ読み込みの KPI は `--section=tree` の値で判定する。
-> `file_set` は `--section=fileset` / `tree` / `summary` で出す。
+> `file_set` は `--section=fileset` / `tree` / `xattr` / `summary` で出す。
 > File Set Descriptor は 1 ブロック読むだけで得られるため、`summary` に含めても
 > 読み出しの量は増えない。
 > `tree` は `--section=tree` のときだけ出す。読めなかった場合は `null` とする。
@@ -437,7 +458,7 @@ LBA 257 の 16 進の行は先頭の 2 行だけを載せた。実際は 1 ブ�
 **スキーマの規約**:
 
 - `schema_version` は互換性のない変更を行うときにのみ増やす。フィールドの追加は増やさない。
-  **現在の値は 4 である**。3 からの変更は、`media.layers` の削除である。
+  **現在の値は 5 である**。4 から 5 の変更は、`source.kind` の削除である。3 から 4 の変更は、`media.layers` の削除である。
   2 から 3 の変更は、範囲外のファイルの件数を `recorded_range` の中からトップレベル（`--section=tree` のときだけ）へ移したことである。
   `recorded_range.files_referencing_unrecorded` を読む読み手が値を得られなくなるため、互換性のない変更として扱う。
   1 から 2 の変更は `mode` の桁数であり、種別ビット (`S_IFMT`) を
@@ -470,14 +491,11 @@ LBA 257 の 16 進の行は先頭の 2 行だけを載せた。実際は 1 ブ�
   シンボリックリンクでは空の配列になる。実体が ICB の中にあり、指すべき位置が無いためである
 - `uid` / `gid` / `mode` は **ディスク上の生の値**であり、`-o uid=` / `gid=` / `umask=` 等の
   マウントオプションを適用する前の値である (F-21)。未設定 (`0xFFFFFFFF`) は `null` とする。
-  `mode` は 8 進表記の文字列とする(先頭のゼロが数値では失われるため)。
-  適用後の値は `attr_policy` オブジェクトと合わせて読者が再現できる
-- `attr_policy` に `blurayfs-dump` が仮定した既定値(`uid` / `gid` の
-  フォールバック、マスク)を出力し、実際のマウントとの差分を判別できるようにする
-- `blocks` は `st_blocks` と同じ定義(種別 0 と種別 1 の和)であり、
+  `mode` は 8 進表記の文字列とする(先頭のゼロが数値では失われるため)
+- `blocks` は、記録済みのファイルの `st_blocks` と同じ値(種別 0 と種別 1 の和。embedded data のファイルは中身の長さ)であり、
   File Entry の `LogicalBlocksRecorded` とは異なる (F-02)
 - `has_named_streams` は Stream Directory ICB を持つノードで `true` となる。
-  blurayfs はストリームを解釈しないため、`true` は「表示していない情報がある」ことを意味する (F-02)
+  rurifs はストリームを解釈しないため、`true` は「表示していない情報がある」ことを意味する (F-02)
 - **`tree` のノードは Extended Attribute を出さない**。Extended Attribute は `--section=xattr` が
   `xattr` オブジェクトとして出す。ツリーの各ノードに混ぜると、一覧を見たいだけの
   利用者にも読む必要のない出力を渡すことになる。
@@ -507,7 +525,7 @@ LBA 257 の 16 進の行は先頭の 2 行だけを載せた。実際は 1 ブ�
 - `session.number` / `session.start` は、読んだ（ボリュームを読めなかった場合は最後に試した）セッションの番号とその開始位置（VRS・AVDP の基準）である。
   SRM-POW の BD-R ではボリュームを読んだ（読めなかった場合は最後に試した）セッションの値、それ以外の媒体では READ TRACK INFORMATION でトラック 1 から得た値になる。
   媒体を識別できなかった場合と、READ TRACK INFORMATION が失敗した場合（解析失敗 `Session` として記録する）は `null` である
-- `partition_maps[].supported` は blurayfs が partition mapping を実装しているかを示す。
+- `partition_maps[].supported` は rurifs が partition mapping を実装しているかを示す。
   Virtual Partition Map (`"kind": "virtual"`) と Sparable Partition Map (`"kind": "sparable"`) は常に `false` となる(非サポート。A-7・A-24)。
   非サポートの Partition Map も**列挙は行う**(利用者がディスクの構成を把握できるようにするため)
 
@@ -518,3 +536,53 @@ LBA 257 の 16 進の行は先頭の 2 行だけを載せた。実際は 1 ブ�
 - `FileTime` ↔ ISO 8601 は `format_iso8601()` に集約する。
   **ローカルタイムを使わない**のは、同じディスクをどの環境で読んでも同じ出力になる
   ようにするためである
+
+### ジャーナルの出力（`--journal=`）
+
+ジャーナルの 2 本のログを、ログごとに通し番号の順に 1 行（JSON では 1 要素）ずつ出す。テキストは`#<通し番号> <種類>`の後に`<欄>=<値>`を並べ、真偽値は`yes`/`no`、名前の列は`,`でつなぐ。データの中身とメタデータの上書きのレコードの中身は出さない（ユーザーデータを画面やファイルに写さないため）。読むのをやめたところより後は出さない（functional-design-journal-format.md「レコードの見出し」）。
+
+テキストの例:
+
+```
+journal: /home/u/.local/state/rurifs/3f2a…
+changes:
+  #1 begin resumed=no
+  #2 namespace entries=1 nodes=2 removed=0
+  #3 data ino=20 offset=0 length=5
+disc:
+  #1 state blocks=1 recorded_blocks=600000 applicable=yes
+  #2 append lba=600000 blocks=32
+  #3 overwrite ecc_blocks=1 lba=25600
+```
+
+JSON:
+
+```json
+{
+  "journal": "/home/u/.local/state/rurifs/3f2a…",
+  "changes": [
+    { "sequence": 3, "kind": "data", "ino": 20, "offset": 0, "length": 5 }
+  ],
+  "disc": [
+    { "sequence": 1, "kind": "state", "blocks": 1, "recorded_blocks": 600000, "applicable": true }
+  ]
+}
+```
+
+| 種類 | テキストと JSON の欄 |
+|---|---|
+| `data` | `ino`・`offset`・`length` |
+| `namespace` | `entries`・`nodes`・`removed`（それぞれの数） |
+| `attributes` | `ino`・`changed`（変えた属性の名前の列: `size`・`mode`・`uid`・`gid`・`atime`・`mtime`） |
+| `allocate` | `ino`・`mode`（`reserve`・`reserve_keep_size`・`punch_hole`・`zero`・`zero_keep_size`）・`offset`・`length` |
+| `node` | `ino` |
+| `begin` | `resumed`（真偽） |
+| `stop` | `reason`（`limit`・`host_io`・`not_replayed`） |
+| `recorded` | `through`（判定した最後の通し番号）・`unrecorded`（記録していない変更が残る inode の数） |
+| `state` | `blocks`（見張る ECC ブロックの数）・`recorded_blocks`（無ければ出さない）・`applicable`・`physical_blocks` と `metadata_blocks`（残っている空きに戻す候補のブロックの数。候補が無ければ出さない） |
+| `append` | `lba`・`blocks` |
+| `overwrite` | `ecc_blocks`・`lba`（最初の ECC ブロック） |
+| `candidates` | `physical_blocks`・`metadata_blocks`（空きに戻す候補に足した、Physical Partition と Metadata Partition のブロックの数） |
+
+読めない（ディレクトリが無い、`.seg` の先頭が合わない）ときは終了ステータス 1 で終わる。
+

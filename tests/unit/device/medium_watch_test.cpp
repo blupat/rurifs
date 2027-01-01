@@ -1,4 +1,4 @@
-#include "blurayfs/device/medium_watch.hpp"
+#include "rurifs/device/medium_watch.hpp"
 
 #include <gtest/gtest.h>
 
@@ -10,7 +10,7 @@
 #include <thread>
 #include <utility>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 enum class WaitOutcome : std::uint8_t { kPending, kChanged, kStopped };
@@ -100,4 +100,4 @@ TEST(MediumWatchTest, StartsWatchingWhenAsked) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

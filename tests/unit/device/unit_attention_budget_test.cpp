@@ -1,8 +1,8 @@
-#include "blurayfs/device/unit_attention_budget.hpp"
+#include "rurifs/device/unit_attention_budget.hpp"
 
 #include <gtest/gtest.h>
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 // TU-08-01
@@ -40,4 +40,4 @@ TEST(UnitAttentionBudgetTest, ResetRestoresFullBudget) {
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

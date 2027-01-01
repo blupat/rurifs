@@ -1,6 +1,7 @@
 #include "support/image/icb_builder.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -10,7 +11,7 @@
 #include "support/image/udf_crc.hpp"
 #include "support/image/udf_unicode.hpp"
 
-namespace blurayfs::image {
+namespace rurifs::image {
 
 namespace {
 
@@ -75,6 +76,7 @@ std::vector<std::byte> with_tag(std::uint16_t tag_id, std::uint32_t tag_location
 
 // descriptor を 1 論理ブロックへ配置する。余りはゼロで埋める。
 std::vector<std::byte> to_block(const std::vector<std::byte>& descriptor) {
+  assert(descriptor.size() <= kIcbLogicalBlockSize);
   std::vector<std::byte> block(kIcbLogicalBlockSize, std::byte{0});
   std::ranges::copy(descriptor, block.begin());
   return block;
@@ -193,6 +195,7 @@ constexpr std::uint16_t kFileSetTagId = 256;
 constexpr std::uint16_t kFileIdentifierTagId = 257;
 constexpr std::uint16_t kAedTagId = 258;
 constexpr std::uint16_t kFileEntryTagId = 261;
+constexpr std::uint16_t kSpaceBitmapTagId = 264;
 constexpr std::uint16_t kExtendedFileEntryTagId = 266;
 constexpr std::uint16_t kExtendedAttributeHeaderTagId = 262;
 
@@ -244,6 +247,17 @@ std::vector<std::byte> build_allocation_extent_descriptor(
   return to_block(with_tag(kAedTagId, tag_location, body, corrupt_checksum));
 }
 
+std::vector<std::byte> build_space_bitmap_descriptor(std::uint32_t tag_location,
+                                                     std::uint32_t number_of_bits,
+                                                     std::span<const std::byte> bitmap) {
+  std::vector<std::byte> body;
+  push_le32(body, number_of_bits);
+  push_le32(body, static_cast<std::uint32_t>(bitmap.size()));
+  body.insert(body.end(), bitmap.begin(), bitmap.end());
+
+  return to_block(with_tag(kSpaceBitmapTagId, tag_location, body, false));
+}
+
 std::vector<std::byte> build_file_entry(const FileEntryParams& params) {
   std::vector<std::byte> body;
   push_icb_tag(body, params.file_type, params.icb_flags);
@@ -265,8 +279,8 @@ std::vector<std::byte> build_file_entry(const FileEntryParams& params) {
   push_le32(body, 1);                        // Checkpoint
   push_long_ad(body, params.extended_attribute_icb_length, params.extended_attribute_icb_block,
                params.extended_attribute_icb_partition);
-  pad_to(body, 144);   // Implementation Identifier
-  push_le64(body, 0);  // Unique Id
+  pad_to(body, 144);  // Implementation Identifier
+  push_le64(body, params.unique_id.value_or(std::uint64_t{16} + params.tag_location));  // Unique Id
   push_allocation_area(body, params.extended_attributes, params.allocation_descriptors);
 
   return to_block(with_tag(kFileEntryTagId, params.tag_location, body, params.corrupt_checksum));
@@ -298,8 +312,8 @@ std::vector<std::byte> build_extended_file_entry(const FileEntryParams& params) 
   push_long_ad(body, params.extended_attribute_icb_length, params.extended_attribute_icb_block,
                params.extended_attribute_icb_partition);
   push_long_ad(body, 0, params.stream_directory_block, params.stream_directory_partition);
-  pad_to(body, 184);   // Implementation Identifier
-  push_le64(body, 0);  // Unique Id
+  pad_to(body, 184);  // Implementation Identifier
+  push_le64(body, params.unique_id.value_or(std::uint64_t{16} + params.tag_location));  // Unique Id
   push_allocation_area(body, params.extended_attributes, params.allocation_descriptors);
 
   return to_block(
@@ -375,8 +389,8 @@ std::vector<std::byte> encode_file_times_attribute(std::uint32_t existence,
   return out;
 }
 
-std::vector<std::byte> encode_blurayfs_xattr_attribute(std::string_view name,
-                                                       std::span<const std::byte> value) {
+std::vector<std::byte> encode_rurifs_xattr_attribute(std::string_view name,
+                                                     std::span<const std::byte> value) {
   std::vector<std::byte> use;
   push_le32(use, static_cast<std::uint32_t>(name.size()));
   push_le32(use, static_cast<std::uint32_t>(value.size()));
@@ -385,7 +399,7 @@ std::vector<std::byte> encode_blurayfs_xattr_attribute(std::string_view name,
   }
   use.insert(use.end(), value.begin(), value.end());
 
-  return encode_implementation_use_attribute(kBlurayfsXattrIdentifier,
+  return encode_implementation_use_attribute(kRurifsXattrIdentifier,
                                              std::span<const std::byte>(use));
 }
 
@@ -399,6 +413,11 @@ std::vector<std::byte> build_file_identifier(const FileIdentifierParams& params)
   push_u8(body, static_cast<std::uint8_t>(identifier.size()));  // L_FI
   push_long_ad(body, static_cast<std::uint32_t>(kIcbLogicalBlockSize), params.icb_block,
                params.icb_partition);
+  // long_ad の Implementation Use の後ろ 4 バイトが UDF Unique ID である。
+  for (std::size_t index = 0; index < 4; ++index) {
+    body[body.size() - 4 + index] =
+        static_cast<std::byte>((params.icb_unique_id >> (8 * index)) & 0xFFU);
+  }
   push_le16(body, params.length_of_implementation_use);  // L_IU
   pad_to(body, body.size() + params.length_of_implementation_use);
   body.insert(body.end(), identifier.begin(), identifier.end());
@@ -426,11 +445,26 @@ std::vector<std::byte> build_file_set_descriptor(const FileSetParams& params) {
   pad_to(body, 384);  // Copyright / Abstract File Identifier
   push_long_ad(body, static_cast<std::uint32_t>(kIcbLogicalBlockSize), params.root_icb_block,
                params.root_icb_partition);  // Root Directory ICB
-  pad_to(body, 432);                        // Domain Identifier
-  pad_to(body, 448);                        // Next Extent
-  pad_to(body, 464);                        // System Stream Directory ICB
+  if (params.domain_flags.has_value()) {
+    constexpr std::size_t kEntityIdentifierSize = 23;
+    constexpr std::string_view kDomainIdentifier = "*OSTA UDF Compliant";
+    push_u8(body, 0);  // Flags
+    for (const char letter : kDomainIdentifier) {
+      push_u8(body, static_cast<std::uint8_t>(letter));
+    }
+    pad_to(body, 401 + kEntityIdentifierSize);
+    push_le16(body, 0x0260);  // Identifier Suffix: UDF Revision
+    push_u8(body, *params.domain_flags);
+  }
+  pad_to(body, 432);  // Domain Identifier
+  pad_to(body, 448);  // Next Extent
+  if (params.system_stream_icb_block != 0 || params.system_stream_icb_partition != 0) {
+    push_long_ad(body, static_cast<std::uint32_t>(kIcbLogicalBlockSize),
+                 params.system_stream_icb_block, params.system_stream_icb_partition);
+  }
+  pad_to(body, 464);  // System Stream Directory ICB
 
   return to_block(with_tag(kFileSetTagId, params.tag_location, body, params.corrupt_checksum));
 }
 
-}  // namespace blurayfs::image
+}  // namespace rurifs::image

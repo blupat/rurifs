@@ -1,12 +1,12 @@
-#include "blurayfs/fuse/errno_map.hpp"
+#include "rurifs/fuse/errno_map.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cerrno>
 
-#include "blurayfs/common/error.hpp"
+#include "rurifs/common/error.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 // TU-50-01
@@ -42,6 +42,38 @@ TEST(ErrnoMapTest, MapsBrokenSymlinkToEio) { EXPECT_EQ(to_errno(ErrorCode::kBrok
 // TU-50-34
 TEST(ErrnoMapTest, MapsInvalidTimestampToEio) {
   EXPECT_EQ(to_errno(ErrorCode::kInvalidTimestamp), EIO);
+}
+
+// TU-50-37
+TEST(ErrnoMapTest, MapsNoSpaceToEnospc) { EXPECT_EQ(to_errno(ErrorCode::kNoSpace), ENOSPC); }
+
+// TU-50-38
+TEST(ErrnoMapTest, MapsNotSupportedToEopnotsupp) {
+  EXPECT_EQ(to_errno(ErrorCode::kNotSupported), EOPNOTSUPP);
+}
+
+// TU-50-39
+TEST(ErrnoMapTest, MapsExistsToEexist) { EXPECT_EQ(to_errno(ErrorCode::kExists), EEXIST); }
+
+// TU-50-40
+TEST(ErrnoMapTest, MapsNotEmptyToEnotempty) {
+  EXPECT_EQ(to_errno(ErrorCode::kNotEmpty), ENOTEMPTY);
+}
+
+// TU-50-41
+TEST(ErrnoMapTest, MapsTooManyLinksToEmlink) {
+  EXPECT_EQ(to_errno(ErrorCode::kTooManyLinks), EMLINK);
+}
+
+// TU-50-42
+TEST(ErrnoMapTest, MapsTooBigToE2big) { EXPECT_EQ(to_errno(ErrorCode::kTooBig), E2BIG); }
+
+// TU-50-43
+TEST(ErrnoMapTest, MapsHostIoToEio) { EXPECT_EQ(to_errno(ErrorCode::kHostIo), EIO); }
+
+// TU-50-36
+TEST(ErrnoMapTest, MapsInvalidUniqueIdToEio) {
+  EXPECT_EQ(to_errno(ErrorCode::kInvalidUniqueId), EIO);
 }
 
 // TU-50-10
@@ -165,5 +197,15 @@ TEST(ErrnoMapTest, ReturnsEioForAnUnlistedValue) {
   EXPECT_EQ(to_errno(static_cast<ErrorCode>(0xFFFFU)), EIO);
 }
 
+// TU-50-45
+TEST(ErrnoMapTest, MapsJournalNotAppliedToEio) {
+  EXPECT_EQ(to_errno(ErrorCode::kJournalNotApplied), EIO);
+}
+
+// TU-50-46
+TEST(ErrnoMapTest, MapsDiscNotRecoveredToEio) {
+  EXPECT_EQ(to_errno(ErrorCode::kDiscNotRecovered), EIO);
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

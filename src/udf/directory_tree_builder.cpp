@@ -1,9 +1,8 @@
-#include "blurayfs/udf/directory_tree_builder.hpp"
+#include "rurifs/udf/directory_tree_builder.hpp"
 
 #include <sys/sysmacros.h>
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -17,13 +16,14 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/file_mode.hpp"
-#include "blurayfs/fs/inode_allocator.hpp"
-#include "blurayfs/udf/descriptor.hpp"
-#include "blurayfs/udf/icb_reader.hpp"
-#include "blurayfs/udf/pathname.hpp"
+#include "rurifs/common/file_mode.hpp"
+#include "rurifs/fs/inode_allocator.hpp"
+#include "rurifs/udf/descriptor.hpp"
+#include "rurifs/udf/format_support.hpp"
+#include "rurifs/udf/icb_reader.hpp"
+#include "rurifs/udf/pathname.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 namespace {
 
@@ -32,20 +32,40 @@ namespace {
 // `seen_directories` による循環検出とは独立した防御である。
 constexpr std::uint32_t kMaxDirectoryDepth = 1024;
 
+constexpr std::string_view kSystemStreamDirectoryLabel = "SystemStreamDirectory";
+constexpr std::string_view kUniqueIdMappingName = "*UDF Unique ID Mapping Data";
+
+struct BuiltNode {
+  Ino ino;
+  std::shared_ptr<const Node> node;
+};
+
 // 走査中に積み上げる状態。`DirectoryTreeBuilder::build()` の 1 回の呼び出しに
 // つき 1 つだけ生成する。
 struct WalkContext {
-  // 完成済みノード。ハードリンク (同一 ICB を指す複数の FID) の重複読み出しを
-  // 避けるための再利用先も兼ねる。
+  // 完成済みノード。
   std::unordered_map<Ino, std::shared_ptr<const Node>> nodes;
 
-  // 構築中 (まだ `nodes` に入っていない) ディレクトリの ICB 位置。
-  // ここに既に入っている ICB へ再度たどり着いたら循環である
+  // 完成済みノードを ICB の位置で引く表。ハードリンク (同一 ICB を指す複数の FID) の
+  // 重複読み出しを避けるための再利用先である。
+  std::unordered_map<LogicalBlockAddress, BuiltNode> built;
+
+  // 読み始めたディレクトリの ICB 位置。ここにある ICB を指す名前は、2 つ目の名前か循環である
   // (`AllocationDescriptorReader` の AED 巡回検出用 visited 集合とは
   // 別の集合であり、両者のスコープは重ならない: こちらはディレクトリの
-  // 親子関係の循環を検出し、AED 側は 1 ファイルの Allocation Descriptor 連鎖の
+  // 親子関係を見て、AED 側は 1 ファイルの Allocation Descriptor 連鎖の
   // 循環を検出する)。
   std::unordered_set<LogicalBlockAddress> seen_directories;
+
+  // 飛ばした、ディレクトリを指す 2 つ目以降の名前。
+  std::vector<DirectoryName> second_names;
+};
+
+// 中身を読むディレクトリ。
+struct DirectoryPlace {
+  Ino ino = 0;
+  std::uint32_t depth = 0;
+  std::string_view path;
 };
 
 // ディレクトリの生データ (FID 列) のうち、連続して読み出せた 1 範囲。
@@ -59,6 +79,7 @@ struct DirectoryByteRange {
 struct DirectoryBytes {
   std::vector<std::byte> data;
   std::vector<DirectoryByteRange> ranges;
+  std::optional<Error> stopped;
 };
 
 // 走査中に使う協力者と状態をまとめた束。`build_node()` と
@@ -72,6 +93,7 @@ struct Walk {
   ExtendedAttributeReader& xattr_reader;
   const ExtendedAttributeParser& xattr_parser;
   InodeAllocator& inodes;
+  LogicalBlockAddress root_icb;
   WalkContext& ctx;
   ParseFailureLog& failures;
   Logger& logger;
@@ -100,6 +122,8 @@ FileKind file_kind_of(std::uint8_t file_type) noexcept {
   }
 }
 
+std::uint64_t sectors_of(std::uint64_t bytes) noexcept { return (bytes + 511) / 512; }
+
 std::uint64_t extent_blocks(std::span<const FileExtent> extents) noexcept {
   std::uint64_t bytes = 0;
   for (const FileExtent& extent : extents) {
@@ -107,7 +131,7 @@ std::uint64_t extent_blocks(std::span<const FileExtent> extents) noexcept {
       bytes += extent.length;
     }
   }
-  return (bytes + 511) / 512;
+  return sectors_of(bytes);
 }
 
 void report_failure(Walk& walk, const LogicalBlockAddress& location,
@@ -163,25 +187,30 @@ DirectoryBytes read_directory_bytes(Walk& walk, std::span<const FileExtent> exte
       // 未記録・未割当のエクステントに FID は存在しない。穴として読み飛ばす。
       continue;
     }
-    const Result<Lba> physical = walk.partitions.to_physical(extent.location);
-    const Lba* physical_lba = physical.value_or_null();
-    if (physical_lba == nullptr) {
-      break;
-    }
     const std::uint64_t block_count = (extent.length + kLogicalBlockSize - 1) / kLogicalBlockSize;
     if (block_count == 0) {
       continue;
     }
-    const std::array<PhysicalExtent, 1> single{
-        PhysicalExtent{.start_lba = *physical_lba, .block_count = block_count}};
-    const std::vector<Chunk> chunks = walk.prefetcher.plan(single);
+    const Result<std::vector<PhysicalExtent>> physical =
+        walk.partitions.physical_extents(extent.location, block_count);
+    const std::vector<PhysicalExtent>* physical_extents = physical.value_or_null();
+    if (physical_extents == nullptr) {
+      result.stopped = *physical.error_if_failed();
+      break;
+    }
+    const std::vector<Chunk> chunks = walk.prefetcher.plan(*physical_extents);
     Result<ChunkStore> store = walk.prefetcher.load(chunks);
     const ChunkStore* store_ptr = store.value_or_null();
     if (store_ptr == nullptr) {
+      result.stopped = *store.error_if_failed();
       break;
     }
-    const std::span<const std::byte> bytes = store_ptr->bytes(*physical_lba, block_count);
+    const std::vector<std::byte> bytes = store_ptr->copy_blocks(*physical_extents);
     if (bytes.empty()) {
+      result.stopped = Error{.code = ErrorCode::kCorruptExtentList,
+                             .sense = std::nullopt,
+                             .lba = physical_extents->front().start_lba,
+                             .detail = "a directory extent is not recorded"};
       break;
     }
     const std::size_t usable =
@@ -195,11 +224,6 @@ DirectoryBytes read_directory_bytes(Walk& walk, std::span<const FileExtent> exte
   return result;
 }
 
-struct BuiltNode {
-  Ino ino;
-  std::shared_ptr<const Node> node;
-};
-
 bool admits_kind(Walk& walk, const LogicalBlockAddress& icb_addr, std::uint8_t file_type,
                  FileKind kind, const std::string& path) {
   if (kind == FileKind::kUnsupported) {
@@ -208,10 +232,8 @@ bool admits_kind(Walk& walk, const LogicalBlockAddress& icb_addr, std::uint8_t f
                    "unsupported file type " + std::to_string(file_type));
     return false;
   }
-  if (kind == FileKind::kDirectory && !walk.ctx.seen_directories.insert(icb_addr).second) {
-    report_failure(walk, icb_addr, "FileEntry", ErrorCode::kIcbCycleDetected,
-                   FailureAction::kExcluded, path, "directory cycle detected");
-    return false;
+  if (kind == FileKind::kDirectory) {
+    walk.ctx.seen_directories.insert(icb_addr);
   }
   return true;
 }
@@ -219,7 +241,7 @@ bool admits_kind(Walk& walk, const LogicalBlockAddress& icb_addr, std::uint8_t f
 // build_node() から enumerate_directory() を、enumerate_directory() から
 // build_node() を呼ぶ相互再帰のため、前方宣言する。
 std::optional<BuiltNode> build_node(Walk& walk, const LogicalBlockAddress& icb_addr,
-                                    std::uint32_t depth, const std::string& path);
+                                    std::uint32_t depth, const std::string& path, bool is_hidden);
 
 struct FidRecord {
   std::unique_ptr<Descriptor> storage;
@@ -271,33 +293,42 @@ FidRecord parse_one_fid(const DirectoryBytes& dir_bytes, std::uint64_t offset) {
   return record;
 }
 
-void append_child(Walk& walk, const FileIdentifierDescriptor& fid, std::uint32_t depth,
-                  const std::string& parent_path, std::vector<DirEntry>& out_children) {
+void append_child(Walk& walk, const FileIdentifierDescriptor& fid, const DirectoryPlace& parent,
+                  std::vector<DirEntry>& out_children) {
   if (fid.is_deleted() || fid.is_parent()) {
     return;
   }
   if (const char* reason = unrepresentable_name_reason(fid.file_identifier); reason != nullptr) {
     report_failure(walk, fid.icb, "FileIdentifierDescriptor", ErrorCode::kUnsupportedFormat,
-                   FailureAction::kExcluded, parent_path, reason);
+                   FailureAction::kExcluded, std::string{parent.path}, reason);
     return;
   }
-  const std::string next_path =
-      parent_path.empty() ? "/" + fid.file_identifier : parent_path + "/" + fid.file_identifier;
-  const std::optional<BuiltNode> child = build_node(walk, fid.icb, depth + 1, next_path);
+  const std::string next_path = std::string{parent.path} + "/" + fid.file_identifier;
+  if (walk.ctx.seen_directories.contains(fid.icb)) {
+    report_failure(walk, fid.icb, "FileEntry", ErrorCode::kIcbCycleDetected,
+                   FailureAction::kExcluded, next_path,
+                   "directory is referenced by more than one name");
+    walk.ctx.second_names.push_back(
+        DirectoryName{.directory = parent.ino, .name = fid.file_identifier});
+    return;
+  }
+  const bool is_hidden =
+      (fid.file_characteristics & FileIdentifierDescriptor::kCharacteristicExistence) != 0;
+  const std::optional<BuiltNode> child =
+      build_node(walk, fid.icb, parent.depth + 1, next_path, is_hidden);
   if (!child.has_value()) {
     return;
   }
-  out_children.push_back(DirEntry{
-      .name = fid.file_identifier,
-      .ino = child->ino,
-      .kind = child->node->attr().kind,
-      .hidden =
-          (fid.file_characteristics & FileIdentifierDescriptor::kCharacteristicExistence) != 0});
+  out_children.push_back(DirEntry{.name = fid.file_identifier,
+                                  .ino = child->ino,
+                                  .kind = child->node->attr().kind,
+                                  .hidden = is_hidden,
+                                  .unique_id = fid.icb_unique_id});
 }
 
 void enumerate_directory(Walk& walk, const DirectoryBytes& dir_bytes,
-                         const LogicalBlockAddress& dir_icb_addr, std::uint32_t depth,
-                         const std::string& path, std::vector<DirEntry>& out_children) {
+                         const LogicalBlockAddress& dir_icb_addr, const DirectoryPlace& place,
+                         std::vector<DirEntry>& out_children) {
   std::uint64_t offset = 0;
   while (offset < dir_bytes.data.size()) {
     const FidRecord record = parse_one_fid(dir_bytes, offset);
@@ -306,15 +337,15 @@ void enumerate_directory(Walk& walk, const DirectoryBytes& dir_bytes,
           record.padded_length != 0 && offset + record.padded_length <= dir_bytes.data.size();
       const FailureAction action =
           length_recovered ? FailureAction::kExcluded : FailureAction::kTruncated;
-      report_failure(walk, dir_icb_addr, "FileIdentifierDescriptor", record.error, action, path,
-                     std::string(record.reason));
+      report_failure(walk, dir_icb_addr, "FileIdentifierDescriptor", record.error, action,
+                     std::string{place.path}, std::string(record.reason));
       if (!length_recovered) {
         break;
       }
       offset += record.padded_length;
       continue;
     }
-    append_child(walk, *record.fid, depth, path, out_children);
+    append_child(walk, *record.fid, place, out_children);
     offset += record.padded_length;
   }
 
@@ -382,13 +413,13 @@ ResolvedContent reject_content(Walk& walk, const LogicalBlockAddress& icb_addr, 
 
 ResolvedContent resolve_content(Walk& walk, const CommonIcbFields& fields,
                                 const LogicalBlockAddress& icb_addr, FileKind kind,
-                                std::uint32_t depth, const std::string& path) {
+                                const DirectoryPlace& place) {
+  const std::string path{place.path};
   ResolvedContent out;
   out.covered_length = fields.information_length;
 
   if ((fields.icb_tag->flags & 0x7U) == 3) {
     // immediate allocation。ディレクトリなら ICB 内の FID 列をそのまま読む。
-    // 媒体ブロックを消費しないため blocks は 0 のままにする。
     if (kind == FileKind::kSymlink) {
       out.content = decode_symlink_content(walk, icb_addr, fields.allocation_descriptors, path);
       return out;
@@ -396,6 +427,8 @@ ResolvedContent resolve_content(Walk& walk, const CommonIcbFields& fields,
     if (kind != FileKind::kDirectory) {
       out.content =
           EmbeddedData(fields.allocation_descriptors.begin(), fields.allocation_descriptors.end());
+      out.blocks = sectors_of(
+          std::min<std::uint64_t>(fields.information_length, fields.allocation_descriptors.size()));
       return out;
     }
     DirectoryBytes dir_bytes;
@@ -403,7 +436,7 @@ ResolvedContent resolve_content(Walk& walk, const CommonIcbFields& fields,
                           fields.allocation_descriptors.end());
     dir_bytes.ranges.push_back(DirectoryByteRange{
         .raw_offset_start = 0, .block_partition_relative_start = icb_addr.logical_block_number});
-    enumerate_directory(walk, dir_bytes, icb_addr, depth, path, out.children);
+    enumerate_directory(walk, dir_bytes, icb_addr, place, out.children);
     return out;
   }
 
@@ -444,7 +477,11 @@ ResolvedContent resolve_content(Walk& walk, const CommonIcbFields& fields,
     return out;
   }
   const DirectoryBytes dir_bytes = read_directory_bytes(walk, resolved.extents);
-  enumerate_directory(walk, dir_bytes, icb_addr, depth, path, out.children);
+  if (dir_bytes.stopped.has_value()) {
+    report_failure(walk, icb_addr, "FileEntry", dir_bytes.stopped->code, FailureAction::kTruncated,
+                   path, "could not read the whole directory content");
+  }
+  enumerate_directory(walk, dir_bytes, icb_addr, place, out.children);
   return out;
 }
 
@@ -523,18 +560,48 @@ void report_timestamp_issues(Walk& walk, const LogicalBlockAddress& icb_addr,
                  FailureAction::kContinued, path, detail);
 }
 
+std::string_view describe(UniqueIdIssue issue) noexcept {
+  if (issue == UniqueIdIssue::kZero) {
+    return "the unique id is zero";
+  }
+  if (issue == UniqueIdIssue::kDuplicate) {
+    return "the unique id is used by another file entry";
+  }
+  return "the unique id is out of range";
+}
+
+Ino assign_inode(Walk& walk, const LogicalBlockAddress& icb_addr, std::uint64_t unique_id,
+                 const std::string& path) {
+  if (icb_addr == walk.root_icb) {
+    return kRootIno;
+  }
+  const InodeAssignment assigned = walk.inodes.assign(unique_id);
+  if (assigned.issue != UniqueIdIssue::kNone) {
+    report_failure(walk, icb_addr, "FileEntry", ErrorCode::kInvalidUniqueId,
+                   FailureAction::kContinued, path, std::string(describe(assigned.issue)));
+  }
+  return assigned.ino;
+}
+
+void report_next_unique_id(Walk& walk, const VolumeLayout& layout) {
+  if (!layout.integrity.has_value()) {
+    return;
+  }
+  // rurifs は LVID を毎回は書かないので、Open のまま残ったディスクの値は古くてよい。
+  if (is_left_open_by_rurifs(*layout.integrity) ||
+      layout.integrity->next_unique_id > walk.inodes.max_unique_id()) {
+    return;
+  }
+  report_failure(walk, LogicalBlockAddress{}, "LogicalVolumeIntegrityDescriptor",
+                 ErrorCode::kInvalidUniqueId, FailureAction::kContinued, "",
+                 "the next unique id is not greater than the unique ids in use");
+}
+
 std::optional<BuiltNode> build_node(Walk& walk, const LogicalBlockAddress& icb_addr,
-                                    std::uint32_t depth, const std::string& path) {
-  const Ino ino = walk.inodes.from_icb(icb_addr);
-  if (const auto found = walk.ctx.nodes.find(ino); found != walk.ctx.nodes.end()) {
-    if (found->second->attr().kind == FileKind::kDirectory) {
-      report_failure(walk, icb_addr, "FileEntry", ErrorCode::kIcbCycleDetected,
-                     FailureAction::kExcluded, path,
-                     "directory is referenced by more than one name");
-      return std::nullopt;
-    }
+                                    std::uint32_t depth, const std::string& path, bool is_hidden) {
+  if (const auto found = walk.ctx.built.find(icb_addr); found != walk.ctx.built.end()) {
     // 同じ ICB を指す別の FID (ハードリンク)。読み直さない。
-    return BuiltNode{.ino = ino, .node = found->second};
+    return found->second;
   }
 
   if (depth > kMaxDirectoryDepth) {
@@ -574,7 +641,10 @@ std::optional<BuiltNode> build_node(Walk& walk, const LogicalBlockAddress& icb_a
     return std::nullopt;
   }
 
-  ResolvedContent resolved = resolve_content(walk, *fields, icb_addr, kind, depth, path);
+  const Ino ino = assign_inode(walk, icb_addr, fields->unique_id, path);
+
+  ResolvedContent resolved = resolve_content(
+      walk, *fields, icb_addr, kind, DirectoryPlace{.ino = ino, .depth = depth, .path = path});
 
   // Extended Attribute はマウント時に読み終える。要求時にディスクを読まないためである
   // (`ExtendedAttributeSpaces` の説明を参照)。
@@ -602,6 +672,7 @@ std::optional<BuiltNode> build_node(Walk& walk, const LogicalBlockAddress& icb_a
 
   const InodeAttr attr{.ino = ino,
                        .kind = kind,
+                       .is_hidden = is_hidden,
                        .size = fields->information_length,
                        .link_count = fields->link_count,
                        .mode = inode_mode_of(kind, fields->permissions),
@@ -618,11 +689,79 @@ std::optional<BuiltNode> build_node(Walk& walk, const LogicalBlockAddress& icb_a
     held_spaces = std::make_shared<const ExtendedAttributeSpaces>(std::move(spaces));
   }
 
-  auto node = std::make_shared<const Node>(attr, std::move(resolved.children),
-                                           std::move(resolved.content), resolved.covered_length,
-                                           fields->has_named_streams, std::move(held_spaces));
+  auto node = std::make_shared<const Node>(
+      attr, std::move(resolved.children), std::move(resolved.content), resolved.covered_length,
+      fields->has_named_streams, std::move(held_spaces), icb_addr);
   walk.ctx.nodes.emplace(ino, node);
-  return BuiltNode{.ino = ino, .node = std::move(node)};
+  BuiltNode built{.ino = ino, .node = std::move(node)};
+  walk.ctx.built.emplace(icb_addr, built);
+  return built;
+}
+
+std::optional<DirectoryBytes> stream_directory_bytes(Walk& walk,
+                                                     const LogicalBlockAddress& icb_addr) {
+  const Result<Lba> physical = walk.partitions.to_physical(icb_addr);
+  const Lba* physical_lba = physical.value_or_null();
+  if (physical_lba == nullptr) {
+    report_failure(walk, icb_addr, kSystemStreamDirectoryLabel, physical.error_if_failed()->code,
+                   FailureAction::kContinued, "",
+                   "cannot resolve the ICB location to a physical block");
+    return std::nullopt;
+  }
+  Result<std::unique_ptr<Descriptor>> parsed =
+      read_icb_descriptor(*physical_lba, icb_addr.logical_block_number, walk.prefetcher);
+  const std::unique_ptr<Descriptor>* holder = parsed.value_or_null();
+  if (holder == nullptr) {
+    report_failure(walk, icb_addr, kSystemStreamDirectoryLabel, parsed.error_if_failed()->code,
+                   FailureAction::kContinued, "", "failed to read or parse the ICB");
+    return std::nullopt;
+  }
+  const std::optional<CommonIcbFields> fields = icb_fields_of(**holder);
+  if (!fields.has_value()) {
+    report_failure(walk, icb_addr, kSystemStreamDirectoryLabel, ErrorCode::kUnknownDescriptor,
+                   FailureAction::kContinued, "", "expected a File Entry or Extended File Entry");
+    return std::nullopt;
+  }
+  if ((fields->icb_tag->flags & 0x7U) == 3) {
+    DirectoryBytes embedded;
+    embedded.data.assign(fields->allocation_descriptors.begin(),
+                         fields->allocation_descriptors.end());
+    embedded.ranges.push_back(DirectoryByteRange{
+        .raw_offset_start = 0, .block_partition_relative_start = icb_addr.logical_block_number});
+    return embedded;
+  }
+  const IcbEntry icb_entry{
+      .partition_reference_number = icb_addr.partition_reference_number,
+      .icb_flags = fields->icb_tag->flags,
+      .information_length = fields->information_length,
+      .allocation_descriptors_or_embedded_data = fields->allocation_descriptors};
+  const AllocationDescriptorReader::Resolved resolved =
+      walk.reader.resolve(icb_entry, walk.failures, "");
+  DirectoryBytes bytes = read_directory_bytes(walk, resolved.extents);
+  if (bytes.stopped.has_value()) {
+    report_failure(walk, icb_addr, kSystemStreamDirectoryLabel, bytes.stopped->code,
+                   FailureAction::kContinued, "", "could not read the whole directory content");
+    return std::nullopt;
+  }
+  return bytes;
+}
+
+bool names_unique_id_mapping(Walk& walk, const DirectoryBytes& bytes,
+                             const LogicalBlockAddress& icb_addr) {
+  std::uint64_t offset = 0;
+  while (offset < bytes.data.size()) {
+    const FidRecord record = parse_one_fid(bytes, offset);
+    if (record.fid == nullptr) {
+      report_failure(walk, icb_addr, kSystemStreamDirectoryLabel, record.error,
+                     FailureAction::kContinued, "", std::string(record.reason));
+      return false;
+    }
+    if (record.fid->file_identifier == kUniqueIdMappingName) {
+      return true;
+    }
+    offset += record.padded_length;
+  }
+  return false;
 }
 
 }  // namespace
@@ -635,7 +774,45 @@ DirectoryTreeBuilder::DirectoryTreeBuilder(MetadataPrefetcher& prefetcher,
       reader_(reader),
       logger_(log),
       xattr_reader_(prefetcher, partitions, reader, log),
-      xattr_parser_(log) {}
+      xattr_parser_(log),
+      free_space_reader_(prefetcher, partitions, reader) {}
+
+std::optional<FreeSpace> DirectoryTreeBuilder::read_free_space(ParseFailureLog& failures) {
+  return free_space_reader_.read(failures);
+}
+
+bool DirectoryTreeBuilder::has_unique_id_mapping(const VolumeLayout& layout,
+                                                 ParseFailureLog& failures) {
+  InodeAllocator inodes;
+  WalkContext ctx;
+  Walk walk{.prefetcher = prefetcher_,
+            .partitions = partitions_,
+            .reader = reader_,
+            .xattr_reader = xattr_reader_,
+            .xattr_parser = xattr_parser_,
+            .inodes = inodes,
+            .root_icb = LogicalBlockAddress{},
+            .ctx = ctx,
+            .failures = failures,
+            .logger = logger_};
+  const Result<FileSetInfo> file_set = read_file_set(layout);
+  const FileSetInfo* fsd = file_set.value_or_null();
+  if (fsd == nullptr) {
+    report_failure(walk, layout.file_set_location, kSystemStreamDirectoryLabel,
+                   file_set.error_if_failed()->code, FailureAction::kContinued, "",
+                   "failed to read the File Set Descriptor");
+    return false;
+  }
+  if (fsd->system_stream_directory_icb == LogicalBlockAddress{}) {
+    return false;
+  }
+  const std::optional<DirectoryBytes> bytes =
+      stream_directory_bytes(walk, fsd->system_stream_directory_icb);
+  if (!bytes.has_value()) {
+    return false;
+  }
+  return names_unique_id_mapping(walk, *bytes, fsd->system_stream_directory_icb);
+}
 
 Result<FileSetInfo> DirectoryTreeBuilder::read_file_set(const VolumeLayout& layout) {
   const Result<Lba> fsd_physical = partitions_.to_physical(layout.file_set_location);
@@ -663,7 +840,9 @@ Result<FileSetInfo> DirectoryTreeBuilder::read_file_set(const VolumeLayout& layo
                      .root_directory_icb = fsd->root_directory_icb,
                      .logical_volume_identifier = fsd->logical_volume_identifier,
                      .file_set_identifier = fsd->file_set_identifier,
-                     .file_set_number = fsd->file_set_number};
+                     .file_set_number = fsd->file_set_number,
+                     .domain_id = fsd->domain_id,
+                     .system_stream_directory_icb = fsd->system_stream_directory_icb};
 }
 
 Result<FileSetInfo> DirectoryTreeBuilder::read_tree_start(const VolumeLayout& layout) {
@@ -709,10 +888,7 @@ Result<MetadataTree> DirectoryTreeBuilder::build(const VolumeLayout& layout,
     return *file_set.error_if_failed();
   }
 
-  // ルート ICB の位置は FSD を読むまで分からないため、InodeAllocator は
-  // ここで初めて構築する (`include/blurayfs/udf/directory_tree_builder.hpp`
-  // のクラスコメント参照)。
-  InodeAllocator inodes{fsd->root_directory_icb};
+  InodeAllocator inodes;
 
   WalkContext ctx;
   Walk walk{.prefetcher = prefetcher_,
@@ -721,18 +897,25 @@ Result<MetadataTree> DirectoryTreeBuilder::build(const VolumeLayout& layout,
             .xattr_reader = xattr_reader_,
             .xattr_parser = xattr_parser_,
             .inodes = inodes,
+            .root_icb = fsd->root_directory_icb,
             .ctx = ctx,
             .failures = failures,
             .logger = logger_};
-  std::optional<BuiltNode> root = build_node(walk, fsd->root_directory_icb, 0, "");
+  std::optional<BuiltNode> root = build_node(walk, fsd->root_directory_icb, 0, "", false);
   if (!root.has_value()) {
     return Error{.code = ErrorCode::kCorruptExtentList,
                  .sense = std::nullopt,
                  .lba = std::nullopt,
                  .detail = "failed to build the root directory node"};
   }
+  report_next_unique_id(walk, layout);
+  second_names_ = std::move(ctx.second_names);
 
   return MetadataTree{std::move(ctx.nodes), std::move(root->node)};
 }
 
-}  // namespace blurayfs
+std::span<const DirectoryName> DirectoryTreeBuilder::second_names() const noexcept {
+  return second_names_;
+}
+
+}  // namespace rurifs

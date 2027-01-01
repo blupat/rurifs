@@ -1,4 +1,4 @@
-#include "blurayfs/udf/extended_attribute.hpp"
+#include "rurifs/udf/extended_attribute.hpp"
 
 #include <gtest/gtest.h>
 
@@ -8,12 +8,12 @@
 #include <string>
 #include <vector>
 
-#include "blurayfs/common/logger.hpp"
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/types.hpp"
+#include "rurifs/common/logger.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/types.hpp"
 #include "support/image/icb_builder.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 constexpr LogicalBlockAddress kLocation{.logical_block_number = 40,
@@ -499,4 +499,4 @@ TEST(ExtendedAttributeParserTest, RejectsAnImplementationUseLengthShorterThanThe
 }
 
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs

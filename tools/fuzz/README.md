@@ -14,7 +14,7 @@ libFuzzer がイメージのバイト列を変えながらハーネスを何度�
 | `make_seeds.cpp` | `ImageBuilder` で正しいイメージ 4 つ（既定のイメージ・Metadata Partition を持たないイメージ・Extended Attribute を持つイメージ・2 つの partition を持つイメージ）を作り、`seeds/` に書き出す |
 
 ハーネスは、Tag Identifier が `DescriptorFactory` の知っている値（1〜9・256〜266）である位置を 4 バイトおきに探し、
-そのタグのチェックサムと CRC を計算し直してから blurayfs に渡す。直さないと、変えたイメージのほとんどが CRC の検査で弾かれ、奥の処理まで届かないためである。
+そのタグのチェックサムと CRC を計算し直してから rurifs に渡す。直さないと、変えたイメージのほとんどが CRC の検査で弾かれ、奥の処理まで届かないためである。
 Tag Location は直さない。`DescriptorFactory` が知っている Tag Identifier が変わったら、`is_known_tag()` も直す。
 
 ## 回し方
@@ -26,7 +26,8 @@ Tag Location は直さない。`DescriptorFactory` が知っている Tag Identi
 ```
 cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++-20 \
   -DCMAKE_CXX_FLAGS="-fsanitize=address,fuzzer-no-link -O1 -fno-omit-frame-pointer"
-cmake --build build-fuzz --target blurayfs_core blurayfs_common blurayfs_image_support
+cmake --build build-fuzz --target rurifs_virtual_disc rurifs_core rurifs_common \
+  rurifs_image_support
 ```
 
 ### 2. ハーネスとシードを作るプログラムをビルドする
@@ -35,10 +36,11 @@ cmake --build build-fuzz --target blurayfs_core blurayfs_common blurayfs_image_s
 mkdir -p build-fuzz/fuzz/seeds build-fuzz/fuzz/corpus
 clang++-20 -std=c++20 -g -O1 -fno-omit-frame-pointer -fsanitize=fuzzer,address \
   -Iinclude -Itests -isystem /usr/include/fuse3 tools/fuzz/fuzz_udf.cpp \
-  build-fuzz/src/libblurayfs_core.a build-fuzz/src/libblurayfs_common.a \
-  build-fuzz/tests/libblurayfs_image_support.a -o build-fuzz/fuzz/fuzz_udf
+  build-fuzz/src/librurifs_virtual_disc.a build-fuzz/src/librurifs_core.a \
+  build-fuzz/src/librurifs_common.a build-fuzz/tests/librurifs_image_support.a \
+  -o build-fuzz/fuzz/fuzz_udf
 clang++-20 -std=c++20 -O1 -fsanitize=address -Itests tools/fuzz/make_seeds.cpp \
-  build-fuzz/tests/libblurayfs_image_support.a -o build-fuzz/fuzz/make_seeds
+  build-fuzz/tests/librurifs_image_support.a -o build-fuzz/fuzz/make_seeds
 ```
 
 ### 3. シードを作る
@@ -70,7 +72,7 @@ cd build-fuzz/fuzz
 
 画面の `cov:` は通った分岐の数、`ft:` は分岐と通った回数の段階の組の数である。異常が無ければ `Done … runs in … second(s)` で終わる。
 
-異常を見つけると、その入力を作業ディレクトリにファイルとして書いて止まる。ファイルの中身はイメージそのもので、`blurayfs-dump` にもそのまま渡せる。
+異常を見つけると、その入力を作業ディレクトリにファイルとして書いて止まる。ファイルの中身はイメージそのもので、`rurifs-dump` にもそのまま渡せる。
 
 | ファイル名 | 止まった原因 |
 |-----------|-------------|

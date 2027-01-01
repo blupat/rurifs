@@ -1,4 +1,4 @@
-#include "blurayfs/fuse/mount_options.hpp"
+#include "rurifs/fuse/mount_options.hpp"
 
 #include <grp.h>
 #include <pwd.h>
@@ -8,15 +8,18 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
-#include "blurayfs/common/version.hpp"
+#include "rurifs/common/version.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 Error invalid_option(std::string detail) {
@@ -141,7 +144,11 @@ bool apply_flag(MountOptions& opts, std::string_view key) {
     return true;
   }
   if (key == "ro") {
-    // マウントは常に読み取り専用のため、指定は受理するだけで何も変えない (F-01)。
+    opts.access = AccessMode::kReadOnly;
+    return true;
+  }
+  if (key == "rw") {
+    opts.access = AccessMode::kReadWrite;
     return true;
   }
   if (key == "load_medium") {
@@ -152,8 +159,8 @@ bool apply_flag(MountOptions& opts, std::string_view key) {
     opts.eject_on_unmount = true;
     return true;
   }
-  if (key == "ignore_unrecorded") {
-    opts.ignore_unrecorded = true;
+  if (key == "verify_data") {
+    opts.verify_data = true;
     return true;
   }
   return false;
@@ -164,14 +171,9 @@ struct Uint32Option {
   std::uint32_t MountOptions::* field;
 };
 
-constexpr std::array<Uint32Option, 7> kUint32Options{{
-    {.name = "read_retries", .field = &MountOptions::read_retries},
-    {.name = "retry_backoff_ms", .field = &MountOptions::retry_backoff_ms},
-    {.name = "retry_backoff_max_ms", .field = &MountOptions::retry_backoff_max_ms},
+constexpr std::array<Uint32Option, 2> kUint32Options{{
     {.name = "ready_timeout", .field = &MountOptions::ready_timeout_sec},
-    {.name = "ua_retry_limit", .field = &MountOptions::ua_retry_limit},
-    {.name = "max_extents_per_file", .field = &MountOptions::max_extents_per_file},
-    {.name = "max_ad_chain", .field = &MountOptions::max_ad_chain},
+    {.name = "flush_interval", .field = &MountOptions::flush_interval_sec},
 }};
 
 struct SizeOption {
@@ -181,8 +183,10 @@ struct SizeOption {
 
 constexpr std::size_t kCacheSizeUnit = std::size_t{32} * 1024 * 1024;
 
-constexpr std::array<SizeOption, 1> kSizeOptions{{
+constexpr std::array<SizeOption, 3> kSizeOptions{{
     {.name = "cache_size", .field = &MountOptions::cache_size},
+    {.name = "dirty_limit", .field = &MountOptions::dirty_limit},
+    {.name = "journal_limit", .field = &MountOptions::journal_limit},
 }};
 
 struct DoubleOption {
@@ -273,6 +277,14 @@ bool try_apply_optional_mask(MountOptions& opts, std::string_view key, std::stri
   return false;
 }
 
+Result<void> apply_recovery_option(MountOptions& opts, std::string_view value) {
+  if (value != "partial") {
+    return invalid_option("unknown recovery value: " + std::string{value});
+  }
+  opts.recovers_partially = true;
+  return {};
+}
+
 Result<void> apply_remaining_value_option(MountOptions& opts, std::string_view key,
                                           std::string_view value) {
   if (key == "log_level") {
@@ -283,6 +295,13 @@ Result<void> apply_remaining_value_option(MountOptions& opts, std::string_view k
     }
     opts.log_level = *parsed;
     return {};
+  }
+  if (key == "journal_dir") {
+    opts.journal_dir = std::string{value};
+    return {};
+  }
+  if (key == "recovery") {
+    return apply_recovery_option(opts, value);
   }
   if (key == "umask") {
     const Result<std::uint32_t> parsed = parse_octal_mask(value);
@@ -409,17 +428,6 @@ Result<void> apply_argument(ParseState& state, std::span<const char* const> args
     state.options.single_threaded = true;
     return {};
   }
-  if (current == "--image") {
-    if (index + 1 >= args.size()) {
-      return invalid_option("--image requires a path");
-    }
-    if (state.options.image_path.has_value()) {
-      return invalid_option("--image specified more than once");
-    }
-    ++index;
-    state.options.image_path = std::string{args[index]};
-    return {};
-  }
   if (current == "-o") {
     if (index + 1 >= args.size()) {
       return invalid_option("-o requires a value");
@@ -442,22 +450,63 @@ Result<void> apply_argument(ParseState& state, std::span<const char* const> args
 }
 
 Result<void> finish(ParseState& state) {
-  const bool has_image = state.options.image_path.has_value();
-  const std::size_t needed = has_image ? 1 : 2;
-  if (state.positionals.size() > needed) {
+  constexpr std::size_t kNeeded = 2;
+  if (state.positionals.size() > kNeeded) {
     return invalid_option("too many arguments");
   }
   if (state.options.help_requested || state.options.version_requested) {
     return {};
   }
-  if (state.positionals.size() < needed) {
+  if (state.positionals.size() < kNeeded) {
     return invalid_option("missing mountpoint");
   }
-  if (!has_image) {
-    state.options.device_path = state.positionals[0];
-    state.options.mountpoint = state.positionals[1];
-  } else {
-    state.options.mountpoint = state.positionals[0];
+  state.options.device_path = state.positionals[0];
+  state.options.mountpoint = state.positionals[1];
+  return {};
+}
+
+constexpr std::size_t kDirtyLimitUnit = std::size_t{64} * 1024;
+
+Result<void> validate_flush_options(const MountOptions& opts) {
+  if (opts.dirty_limit < kDirtyLimitUnit || opts.dirty_limit % kDirtyLimitUnit != 0) {
+    return invalid_option("dirty_limit must be 64K or a larger multiple of 64K: " +
+                          std::to_string(opts.dirty_limit));
+  }
+  if (opts.flush_interval_sec == 0) {
+    return invalid_option("flush_interval must be 1 or more");
+  }
+  return {};
+}
+
+constexpr std::size_t kMinJournalLimit = std::size_t{64} * 1024 * 1024;
+
+Result<void> validate_journal_limit(std::size_t bytes) {
+  if (bytes >= kMinJournalLimit) {
+    return {};
+  }
+  return invalid_option("journal_limit must be 64M or more: " + std::to_string(bytes));
+}
+
+// 作業ディレクトリから数えた絶対パス。デーモンになると作業ディレクトリが / に変わるため、
+// 起動したときに直す。空ならそのまま
+std::string absolute_dir(const std::string& path) {
+  if (path.empty()) {
+    return path;
+  }
+  // 作業ディレクトリを求められなければ空になり、ジャーナルを使わない動作になる
+  std::error_code ignored;
+  return std::filesystem::absolute(path, ignored).lexically_normal().string();
+}
+
+// journal_dir の既定。XDG_STATE_HOME、無ければ HOME の下。どちらも無ければ空
+std::string default_journal_dir() {
+  const char* state = std::getenv("XDG_STATE_HOME");
+  if (state != nullptr && *state != '\0') {
+    return std::string{state} + "/rurifs";
+  }
+  const char* home = std::getenv("HOME");
+  if (home != nullptr && *home != '\0') {
+    return std::string{home} + "/.local/state/rurifs";
   }
   return {};
 }
@@ -492,13 +541,26 @@ Result<MountOptions> MountOptions::parse(int argc, const char* const* argv) {
   if (unsized != nullptr) {
     return *unsized;
   }
+  const Result<void> flushing = validate_flush_options(state.options);
+  const Error* unflushable = flushing.error_if_failed();
+  if (unflushable != nullptr) {
+    return *unflushable;
+  }
+  const Result<void> limited = validate_journal_limit(state.options.journal_limit);
+  const Error* unlimited = limited.error_if_failed();
+  if (unlimited != nullptr) {
+    return *unlimited;
+  }
+  if (state.options.journal_dir.empty()) {
+    state.options.journal_dir = default_journal_dir();
+  }
+  state.options.journal_dir = absolute_dir(state.options.journal_dir);
   return std::move(state.options);
 }
 
 std::string_view MountOptions::help_text() {
-  return "usage: blurayfs [FUSE options] [-o mount-options] <device|--image <path>> "
-         "<mountpoint>\n"
-         "       blurayfs -h | --help | -V | --version\n"
+  return "usage: rurifs [FUSE options] [-o mount-options] <device> <mountpoint>\n"
+         "       rurifs -h | --help | -V | --version\n"
          "\n"
          "FUSE options:\n"
          "  -h, --help                show this message\n"
@@ -507,40 +569,71 @@ std::string_view MountOptions::help_text() {
          "  -d                        debug (implies -f, log_level=trace)\n"
          "  -s                        single-threaded session loop\n"
          "  -o allow_other            allow access by other users\n"
-         "  -o ro                     read-only (always in effect)\n"
+         "  -o ro                     mount read-only\n"
+         "  -o rw                     mount read-write; fails unless rurifs can write the "
+         "disc\n"
+         "                            without -o ro or -o rw, the disc is mounted read-write\n"
+         "                            if rurifs can write it, and read-only otherwise\n"
+         "                            fsync(2) does not wait until the data is recorded on the\n"
+         "                            disc; it synchronizes the host journal, which keeps the\n"
+         "                            changes not yet recorded and is applied at the next\n"
+         "                            read-write mount after an abnormal exit\n"
+         "                            the journal holds user data in plain text; it cannot\n"
+         "                            tell a bit-for-bit copy of the disc from the original,\n"
+         "                            and it cannot detect every change made by another\n"
+         "                            implementation (such as rewriting a used area in place\n"
+         "                            on BD-RE)\n"
          "\n"
-         "blurayfs options:\n"
-         "  --image <path>            mount a disc image file instead of a device\n"
-         "\n"
-         "blurayfs mount options (-o key=value[,key=value...]):\n"
+         "rurifs mount options (-o key=value[,key=value...]):\n"
          "  log_level=<level>         error|warn|info|debug|trace (default: info)\n"
          "  cache_size=<size>         K/M/G suffix, a multiple of 32M, at least 32M (default: "
          "256M)\n"
-         "  read_retries=<n>          (default: 3)\n"
-         "  retry_backoff_ms=<ms>     (default: 100)\n"
-         "  retry_backoff_max_ms=<ms> (default: 2000)\n"
          "  ready_timeout=<sec>       (default: 90)\n"
          "  load_medium               close an open tray while waiting for the drive\n"
          "  eject_on_unmount          eject the medium on unmount\n"
-         "  ua_retry_limit=<n>        (default: 8)\n"
          "  attr_timeout=<sec>        (default: 1.0)\n"
          "  entry_timeout=<sec>       (default: 1.0)\n"
-         "  ignore_unrecorded         zero-fill unrecorded ranges instead of EIO\n"
-         "  max_extents_per_file=<n>  (default: 65536)\n"
-         "  max_ad_chain=<n>          (default: 1024)\n"
+         "  verify_data               record file data with the drive's verify-after-write;\n"
+         "                            without it, the verification is skipped when the drive\n"
+         "                            supports that (VNR on BD-R, the Streaming bit on BD-RE)\n"
+         "  dirty_limit=<size>        K/M/G suffix, a multiple of 64K, at least 64K (default: "
+         "256M)\n"
+         "  flush_interval=<sec>      (default: 300)\n"
+         "  journal_dir=<path>        where the host journal is kept, mode 0700 (default:\n"
+         "                            $XDG_STATE_HOME/rurifs or ~/.local/state/rurifs)\n"
+         "  journal_limit=<size>      K/M/G suffix, at least 64M; total size of journal_dir\n"
+         "                            (default: 2G)\n"
+         "  recovery=partial          when the journal left by a crash cannot be applied, restore\n"
+         "                            what can be restored instead of failing to mount; the\n"
+         "                            journal is kept as <key>.rejected-<date>\n"
          "  uid=<n|name>              override st_uid for every file\n"
          "  gid=<n|name>              override st_gid for every file\n"
          "  umask=<octal>             (default: 0000)\n"
          "  fmask=<octal>             files only, overrides umask\n"
          "  dmask=<octal>             directories only, overrides umask\n"
          "\n"
+         "capacity consumption on BD-R:\n"
+         "  a location on a BD-R cannot be used again once it has been recorded, so:\n"
+         "  - rewriting a file does not free the space used by the old contents\n"
+         "  - deleting or shortening a file, or punching a hole with fallocate(2), does not\n"
+         "    free space\n"
+         "  - data is recorded in units of 64 KiB, and the unused part of a unit cannot be\n"
+         "    used later\n"
+         "  - rewriting a fragmented file to bring its parts together does not free the\n"
+         "    original space\n"
+         "  in addition:\n"
+         "  - writing into a hole created by extending a file uses new space\n"
+         "  - fallocate(2) only checks the free space and does not reserve any; a later\n"
+         "    write can still run out of space\n"
+         "\n"
          "exit status:\n"
          "  0  unmounted normally, or -h / -V\n"
          "  1  mount failed (device, permission, medium, bad option)\n"
-         "  2  fatal error while mounted (unmounted while invalidated)\n";
+         "  2  fatal error while mounted (unmounted while invalidated), or writing at\n"
+         "     unmount failed\n";
 }
 
-std::string MountOptions::version_text() { return "blurayfs " + std::string{kVersion} + "\n"; }
+std::string MountOptions::version_text() { return "rurifs " + std::string{kVersion} + "\n"; }
 
 AttrPolicy MountOptions::attr_policy() const {
   return AttrPolicy{.force_uid = force_uid,
@@ -551,9 +644,13 @@ AttrPolicy MountOptions::attr_policy() const {
                     .dir_mask = dmask.value_or(umask)};
 }
 
-std::vector<std::string> MountOptions::build_fuse_args() const {
-  std::vector<std::string> args{"blurayfs"};
-  std::string suboptions = "default_permissions,ro";
+std::vector<std::string> MountOptions::build_fuse_args(bool is_writable,
+                                                       std::string_view source) const {
+  std::vector<std::string> args{"rurifs"};
+  std::string suboptions = "default_permissions,fsname=" + std::string{source};
+  if (!is_writable) {
+    suboptions += ",ro";
+  }
   if (allow_other) {
     suboptions += ",allow_other";
   }
@@ -565,4 +662,4 @@ std::vector<std::string> MountOptions::build_fuse_args() const {
   return args;
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -1,7 +1,6 @@
-#include "blurayfs/udf/extended_attribute_reader.hpp"
+#include "rurifs/udf/extended_attribute_reader.hpp"
 
 #include <algorithm>
-#include <array>
 #include <memory>
 #include <optional>
 #include <source_location>
@@ -9,9 +8,9 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/udf/icb_reader.hpp"
+#include "rurifs/udf/icb_reader.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 
 namespace {
 
@@ -48,17 +47,17 @@ void report(const FailureContext& context, ErrorCode code, FailureAction action,
 bool append_extent(const FileExtent& extent, std::size_t wanted, const FailureContext& context,
                    MetadataPrefetcher& prefetcher, PartitionMapper& partitions,
                    std::vector<std::byte>& space) {
-  const Result<Lba> extent_physical = partitions.to_physical(extent.location);
-  const Lba* extent_lba = extent_physical.value_or_null();
-  if (extent_lba == nullptr) {
-    report(context, extent_physical.error_if_failed()->code, FailureAction::kTruncated,
-           "cannot resolve an extended attribute extent to a physical block");
+  const std::uint64_t length = std::min<std::uint64_t>(extent.length, wanted - space.size());
+  const std::uint64_t block_count = (length + kLogicalBlockSize - 1) / kLogicalBlockSize;
+  const Result<std::vector<PhysicalExtent>> physical =
+      partitions.physical_extents(extent.location, block_count);
+  const std::vector<PhysicalExtent>* physical_extents = physical.value_or_null();
+  if (physical_extents == nullptr) {
+    report(context, physical.error_if_failed()->code, FailureAction::kTruncated,
+           "cannot resolve an extended attribute extent to physical blocks");
     return false;
   }
-  const std::uint64_t block_count = (extent.length + kLogicalBlockSize - 1) / kLogicalBlockSize;
-  const std::array<PhysicalExtent, 1> single{
-      PhysicalExtent{.start_lba = *extent_lba, .block_count = block_count}};
-  const std::vector<Chunk> chunks = prefetcher.plan(single);
+  const std::vector<Chunk> chunks = prefetcher.plan(*physical_extents);
   Result<ChunkStore> store = prefetcher.load(chunks);
   const ChunkStore* store_ptr = store.value_or_null();
   if (store_ptr == nullptr) {
@@ -66,14 +65,13 @@ bool append_extent(const FileExtent& extent, std::size_t wanted, const FailureCo
            "failed to read an extended attribute extent");
     return false;
   }
-  const std::span<const std::byte> bytes = store_ptr->bytes(*extent_lba, block_count);
+  const std::vector<std::byte> bytes = store_ptr->copy_blocks(*physical_extents);
   if (bytes.empty()) {
     report(context, ErrorCode::kCorruptExtentList, FailureAction::kTruncated,
            "an extended attribute extent is not recorded");
     return false;
   }
-  const std::size_t usable =
-      std::min({bytes.size(), static_cast<std::size_t>(extent.length), wanted - space.size()});
+  const std::size_t usable = std::min(bytes.size(), static_cast<std::size_t>(length));
   space.insert(space.end(), bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(usable));
   return true;
 }
@@ -184,4 +182,4 @@ std::vector<std::byte> ExtendedAttributeReader::read_icb_space(const LogicalBloc
   return space;
 }
 
-}  // namespace blurayfs
+}  // namespace rurifs

@@ -6,7 +6,7 @@
 #include <array>
 #include <sstream>
 
-namespace blurayfs::e2e {
+namespace rurifs::e2e {
 
 std::string sha256_of(const std::filesystem::path& path) {
   std::array<int, 2> stdout_pipe{-1, -1};
@@ -48,4 +48,4 @@ std::string sha256_of(const std::filesystem::path& path) {
   return space == std::string::npos ? output : output.substr(0, space);
 }
 
-}  // namespace blurayfs::e2e
+}  // namespace rurifs::e2e

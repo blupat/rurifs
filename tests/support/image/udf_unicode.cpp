@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cassert>
 
-namespace blurayfs::image {
+namespace rurifs::image {
 namespace {
 
 constexpr char32_t kMaxEightBit = 0xFF;
@@ -135,4 +135,4 @@ std::vector<std::byte> encode_dstring(std::string_view text, std::size_t field_s
   return field;
 }
 
-}  // namespace blurayfs::image
+}  // namespace rurifs::image

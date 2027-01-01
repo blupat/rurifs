@@ -20,7 +20,7 @@
 #
 # 第 1 引数でビルドディレクトリを変更できる（既定は build-coverage）。
 # 以下の環境変数で構成を上書きできる:
-#   COVERAGE_CXX_COMPILER  C++ コンパイラ（既定 clang++-20）
+#   COVERAGE_CXX_COMPILER  C++ コンパイラ（既定 clang++）
 #   COVERAGE_C_COMPILER    C コンパイラ。設定したときだけ C 側も構成する
 set -euo pipefail
 
@@ -29,7 +29,7 @@ repo_root="$(cd "${script_dir}/../../../.." && pwd)"
 cd "${repo_root}"
 
 build_dir="${1:-build-coverage}"
-cxx_compiler="${COVERAGE_CXX_COMPILER:-clang++-20}"
+cxx_compiler="${COVERAGE_CXX_COMPILER:-clang++}"
 
 # -fcoverage-mcdc は Clang 専用のフラグであり、他のコンパイラでは計装されない。
 # 計装されないまま測ると、網羅していない判定を網羅したものとして扱うため、
@@ -43,7 +43,10 @@ fi
 
 # -O0 は計装の精度のために指定する。最適化で判定文が畳み込まれると
 # MC/DC の条件が消え、網羅したかどうかを測れなくなる。
-instrument_flags="-fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc -O0 -g"
+#
+# -fprofile-update=atomic は、複数のスレッドが同じ箇所を同時に通っても回数を数え漏らさない
+# ために指定する。回数がずれると、通った箇所が 0 回と計算され、未達と判定されることがある。
+instrument_flags="-fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc -fprofile-update=atomic -O0 -g"
 link_flags="-fprofile-instr-generate -fcoverage-mapping"
 
 configure_args=(
@@ -81,7 +84,10 @@ mkdir -p "${profraw_dir}"
 # %p (プロセス ID) と %m (バイナリの署名) を含めるのは、テストごとに別プロセスが
 # 起動するため。同じ名前へ書くと後から起動したプロセスが上書きする。
 # 絶対パスにするのは、ctest が各テストを別の作業ディレクトリで起動するためである。
+#
+# 単体テストだけを実行する。ほかのテストも実行すると、その結果が同じディレクトリに入り、
+# 単体テストが通っていない箇所を網羅したものとして数える。
 LLVM_PROFILE_FILE="${profraw_dir}/%p-%m.profraw" \
-  ctest --test-dir "${build_dir}" --output-on-failure
+  ctest --test-dir "${build_dir}/tests/unit" --output-on-failure
 
 bash "${script_dir}/check_structural_coverage.sh" "${build_dir}"

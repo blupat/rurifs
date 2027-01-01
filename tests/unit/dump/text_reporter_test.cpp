@@ -1,4 +1,4 @@
-#include "blurayfs/dump/text_reporter.hpp"
+#include "rurifs/dump/text_reporter.hpp"
 
 #include <gtest/gtest.h>
 
@@ -13,11 +13,11 @@
 #include <utility>
 #include <vector>
 
-#include "blurayfs/common/error.hpp"
-#include "blurayfs/common/parse_failure.hpp"
-#include "blurayfs/common/types.hpp"
+#include "rurifs/common/error.hpp"
+#include "rurifs/common/parse_failure.hpp"
+#include "rurifs/common/types.hpp"
 
-namespace blurayfs {
+namespace rurifs {
 namespace {
 
 [[nodiscard]] MediaInfo make_media() {
@@ -39,7 +39,7 @@ namespace {
   };
   layout.volume_identifier = "LABEL";
   layout.volume_set_identifier = {std::byte{0x4f}, std::byte{0x2a}};
-  layout.implementation_id.identifier = {'*', 'b', 'l', 'u', 'r', 'a', 'y', 'f', 's'};
+  layout.implementation_id.identifier = {'*', 'r', 'u', 'r', 'i', 'f', 's'};
   layout.logical_volume_identifier = "LOGICAL";
   layout.partitions = {
       PartitionEntry{.reference_number = 0,
@@ -74,7 +74,7 @@ namespace {
                     .files_referencing_unrecorded = std::nullopt,
                     .format_support = std::nullopt,
                     .xattr = std::nullopt,
-                    .target_kind = TargetKind::kImage,
+                    .capacity = std::nullopt,
                     .failures = ParseFailureLog{8},
                     .statistics = StatisticsView{},
                     .hexdump = {},
@@ -87,7 +87,8 @@ namespace {
                      .format = Format::kText,
                      .hexdump = std::nullopt,
                      .path = std::nullopt,
-                     .exclusive = true};
+                     .exclusive = true,
+                     .journal = std::nullopt};
 }
 
 [[nodiscard]] std::string render(const DumpResult& result, const DumpOptions& options,
@@ -170,7 +171,7 @@ namespace {
                                                   .subtype = 1,
                                                   .length = 64,
                                                   .space = ExtendedAttributeSpace::kEmbedded,
-                                                  .identifier = "*blurayfs Linux XATTR",
+                                                  .identifier = "*rurifs Linux XATTR",
                                                   .payload = make_bytes("value")},
                              RawExtendedAttribute{.type = 5,
                                                   .subtype = 1,
@@ -190,7 +191,7 @@ namespace {
 TEST(TextReporterTest, PrintsEveryHeadingForTheSummarySection) {
   const std::string text = render(make_result(), make_options(Section::kSummary));
 
-  EXPECT_TRUE(contains(text, "Target      : disc.img (image)"));
+  EXPECT_TRUE(contains(text, "Target      : disc.img\n"));
   EXPECT_TRUE(contains(text, "Media       : BD-RE, blocks=1024\n"));
   EXPECT_TRUE(contains(text, "Disc status : finalized"));
   EXPECT_TRUE(contains(text, "[Volume Recognition Sequence]"));
@@ -222,7 +223,7 @@ TEST(TextReporterTest, PrintsEveryDescriptorLineForVds) {
   const std::string text = render(make_result(), make_options(Section::kVds));
 
   EXPECT_TRUE(contains(text, R"(Primary Volume Descriptor        vol="LABEL"  volset=4f2a)"));
-  EXPECT_TRUE(contains(text, R"(impl="*blurayfs")"));
+  EXPECT_TRUE(contains(text, R"(impl="*rurifs")"));
   EXPECT_TRUE(contains(text, R"(Logical Volume Descriptor        lvol="LOGICAL"  fileset=(0, 0))"));
   EXPECT_TRUE(contains(text, "kind=physical  start=64  blocks=960  free=100"));
   EXPECT_TRUE(contains(text, "Logical Volume Integrity Desc.   type=close  files=10  dirs=3"));
@@ -413,7 +414,7 @@ TEST(TextReporterTest, ReportsTheExtendedAttributesOfATarget) {
   EXPECT_TRUE(contains(text, "[Extended Attributes]"));
   EXPECT_TRUE(contains(text, "/BDMV/index.bdmv"));
   EXPECT_TRUE(contains(text, "type=2048"));
-  EXPECT_TRUE(contains(text, "*blurayfs Linux XATTR"));
+  EXPECT_TRUE(contains(text, "*rurifs Linux XATTR"));
   EXPECT_TRUE(contains(text, "user.test"));
   EXPECT_TRUE(contains(text, "1 of 4 files carry extended attributes"));
 }
@@ -1127,5 +1128,77 @@ TEST(TextReporterTest, WritesAnAnnotatedDumpThatCouldNotBeRead) {
   EXPECT_FALSE(contains(text, "[Hex dump]"));
 }
 
+[[nodiscard]] CapacityStats make_capacity(std::uint64_t files, std::uint64_t extents) {
+  return CapacityStats{.unrecoverable_bytes = 1048576,
+                       .padding_bytes = 262144,
+                       .file_count = files,
+                       .extent_count = extents,
+                       .max_extents = 3};
+}
+
+// TU-19-69
+TEST(TextReporterTest, WritesTheCapacityOfABdr) {
+  DumpResult result = make_result();
+  result.capacity = make_capacity(4, 6);
+
+  const std::string text = render(result, make_options(Section::kCapacity));
+
+  EXPECT_TRUE(contains(text, "[Capacity]\n"));
+  EXPECT_TRUE(contains(text, "  Unrecoverable : 1048576 bytes\n"));
+  EXPECT_TRUE(contains(text, "  Padding       : 262144 bytes\n"));
+  EXPECT_TRUE(contains(text, "  Extents/file  : avg 1.50, max 3 (4 files)\n"));
+}
+
+// TU-19-70
+TEST(TextReporterTest, WritesThatCapacityIsForBdrOnlyWhenThereIsNone) {
+  const DumpResult result = make_result();
+
+  const std::string text = render(result, make_options(Section::kCapacity));
+
+  EXPECT_TRUE(contains(text, "[Capacity]\n  (BD-R only)\n"));
+  EXPECT_FALSE(contains(text, "Unrecoverable"));
+}
+
+// TU-19-73
+TEST(TextReporterTest, WritesThatTheCapacityOfABdrWasNotRead) {
+  DumpResult result = make_result();
+  result.media =
+      MediaInfo{.type = MediaType::kBdR, .status = DiscStatus::kIncomplete, .total_blocks = 1024};
+
+  const std::string text = render(result, make_options(Section::kCapacity));
+
+  EXPECT_TRUE(contains(text, "[Capacity]\n  (not read)\n"));
+}
+
+// TU-19-74
+TEST(TextReporterTest, WritesThatCapacityIsForBdrOnlyWhenTheMediaIsUnknown) {
+  DumpResult result = make_result();
+  result.media = std::nullopt;
+
+  const std::string text = render(result, make_options(Section::kCapacity));
+
+  EXPECT_TRUE(contains(text, "[Capacity]\n  (BD-R only)\n"));
+}
+
+// TU-19-71
+TEST(TextReporterTest, WritesAZeroAverageForACapacityWithoutFiles) {
+  DumpResult result = make_result();
+  result.capacity = make_capacity(0, 0);
+
+  const std::string text = render(result, make_options(Section::kCapacity));
+
+  EXPECT_TRUE(contains(text, "avg 0.00, max 3 (0 files)"));
+}
+
+// TU-19-72
+TEST(TextReporterTest, OmitsTheCapacityFromTheSummary) {
+  DumpResult result = make_result();
+  result.capacity = make_capacity(4, 6);
+
+  const std::string text = render(result, make_options(Section::kSummary));
+
+  EXPECT_FALSE(contains(text, "[Capacity]"));
+}
+
 }  // namespace
-}  // namespace blurayfs
+}  // namespace rurifs
